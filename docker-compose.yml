@@ -1,0 +1,21 @@
+services:
+  margin:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: margin:local
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3005"
+      DATA_DIR: /data
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+    ports:
+      - "${MARGIN_PORT:-3005}:3005"
+    volumes:
+      - margin-data:/data
+
+volumes:
+  margin-data:

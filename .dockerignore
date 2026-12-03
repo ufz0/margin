@@ -1,0 +1,14 @@
+node_modules
+dist
+.data
+.tmp
+.git
+.gitignore
+.env
+tests
+docs
+test-results
+playwright-report
+blob-report
+*.log
+.DS_Store

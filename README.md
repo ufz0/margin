@@ -53,7 +53,29 @@ The sign-in screen is at [`docs/screenshot-auth.png`](docs/screenshot-auth.png),
 tasks and code is at [`docs/screenshot-markdown.png`](docs/screenshot-markdown.png), and the rendered
 table view is at [`docs/screenshot-table.png`](docs/screenshot-table.png).
 
-## Production
+## Docker
+
+The included Compose setup runs the production image on port 3005 and keeps the SQLite database
+and Yjs document state in the named `margin-data` volume.
+
+```bash
+./setup.sh
+```
+
+`setup.sh` always rebuilds the image with `docker compose build --no-cache`. If the service is
+already running, it recreates the container from that fresh image; otherwise it starts it. It waits
+for `/api/health` before returning and prints the service status.
+
+To use a different host port, set `MARGIN_PORT` in `.env` (for example `MARGIN_PORT=8080`).
+`COOKIE_SECURE=true` should be set when running behind HTTPS.
+
+```bash
+docker compose logs -f margin   # follow logs
+docker compose down             # stop the container, keep data
+docker compose down -v          # stop and delete the data volume
+```
+
+## Production without Docker
 
 ```bash
 npm run build
