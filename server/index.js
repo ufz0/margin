@@ -3,19 +3,12 @@ import http from "node:http";
 import path from "node:path";
 import cookieParser from "cookie-parser";
 import express from "express";
+import { adminRouter } from "./admin.js";
 import { attachUser, authRouter } from "./auth.js";
 import { attachCollab, closeCollab } from "./collab.js";
-import {
-  DATA_DIR,
-  DIST_DIR,
-  HOST,
-  IS_PRODUCTION,
-  PORT,
-  SEED_DEMO,
-} from "./config.js";
+import { DATA_DIR, DIST_DIR, HOST, IS_PRODUCTION, PORT } from "./config.js";
 import { closeDb, getDb } from "./db.js";
 import { HttpError } from "./errors.js";
-import { seedDemoData } from "./seed.js";
 import { workspaceRouter } from "./workspace.js";
 
 const app = express();
@@ -33,6 +26,7 @@ app.get("/api/health", (_req, res) => {
 
 app.use("/api", attachUser);
 app.use("/api/auth", authRouter);
+app.use("/api/admin", adminRouter);
 app.use("/api", workspaceRouter);
 
 // Unknown API routes stay JSON, including when the caller is not signed in.
@@ -99,14 +93,6 @@ attachCollab(server);
 
 async function start() {
   getDb();
-  if (SEED_DEMO) {
-    const result = await seedDemoData();
-    if (result.seeded) {
-      console.log(
-        `Seeded demo workspace: ${result.users} users, ${result.folders} folders, ${result.documents} documents.`,
-      );
-    }
-  }
 
   await new Promise((resolve, reject) => {
     const onError = (error) => {

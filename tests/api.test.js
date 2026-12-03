@@ -170,10 +170,17 @@ function createClient() {
 
 function assertUserShape(user) {
   assert.ok(user && typeof user === "object");
-  assert.deepEqual(Object.keys(user).sort(), ["color", "createdAt", "id", "username"]);
+  assert.deepEqual(Object.keys(user).sort(), [
+    "color",
+    "createdAt",
+    "id",
+    "isAdmin",
+    "username",
+  ]);
   assert.match(user.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
   assert.equal(typeof user.username, "string");
   assert.match(user.color, /^#[0-9a-f]{6}$/i);
+  assert.equal(typeof user.isAdmin, "boolean");
   assert.equal(typeof user.createdAt, "number");
 }
 
@@ -368,7 +375,6 @@ before(async () => {
       HOST: "127.0.0.1",
       PORT: String(port),
       DATA_DIR: dataDir,
-      SEED_DEMO: "false",
       COOKIE_SECURE: "false",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -406,6 +412,101 @@ test("health endpoint responds without a session", async () => {
   const response = await fetch(`${baseUrl}/api/health`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true });
+});
+
+test("first account becomes an admin who controls signup and user creation", async () => {
+  const adminClient = createClient();
+  const initialConfig = await adminClient.request("/api/auth/config");
+  assert.equal(initialConfig.status, 200);
+  assert.deepEqual(initialConfig.body, { selfSignupEnabled: true, hasUsers: false });
+
+  const ownerName = uniqueUsername("owner");
+  const ownerResponse = await adminClient.request("/api/auth/register", {
+    method: "POST",
+    body: { username: ownerName, password: PASSWORD },
+  });
+  assert.equal(ownerResponse.status, 201);
+  assert.equal(ownerResponse.body.user.isAdmin, true);
+  assertUserShape(ownerResponse.body.user);
+
+  const afterOwner = await adminClient.request("/api/auth/config");
+  assert.equal(afterOwner.body.hasUsers, true);
+  assert.equal(afterOwner.body.selfSignupEnabled, true);
+
+  const memberClient = createClient();
+  const memberName = uniqueUsername("member");
+  const memberResponse = await memberClient.request("/api/auth/register", {
+    method: "POST",
+    body: { username: memberName, password: PASSWORD },
+  });
+  assert.equal(memberResponse.status, 201);
+  assert.equal(memberResponse.body.user.isAdmin, false);
+
+  // Members cannot administer the workspace.
+  assert.equal((await memberClient.request("/api/admin/settings")).status, 403);
+  assert.equal(
+    (
+      await memberClient.request("/api/admin/users", {
+        method: "POST",
+        body: { username: uniqueUsername("forbidden"), password: PASSWORD },
+      })
+    ).status,
+    403,
+  );
+
+  assert.equal((await adminClient.request("/api/admin/settings")).status, 200);
+  const adminUsers = await adminClient.request("/api/admin/users");
+  assert.equal(adminUsers.status, 200);
+  assert.ok(adminUsers.body.users.some((user) => user.id === ownerResponse.body.user.id));
+
+  const disabled = await adminClient.request("/api/admin/settings", {
+    method: "PATCH",
+    body: { selfSignupEnabled: false },
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.body.selfSignupEnabled, false);
+  assert.equal(
+    (await adminClient.request("/api/auth/config")).body.selfSignupEnabled,
+    false,
+  );
+
+  const blocked = await createClient().request("/api/auth/register", {
+    method: "POST",
+    body: { username: uniqueUsername("blocked"), password: PASSWORD },
+  });
+  assert.equal(blocked.status, 403);
+  assert.match(blocked.body.error, /self sign-up is disabled/i);
+
+  // Admins can still create accounts while public signup is off.
+  const createdName = uniqueUsername("created");
+  const created = await adminClient.request("/api/admin/users", {
+    method: "POST",
+    body: { username: createdName, password: PASSWORD },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.user.username, createdName);
+  assert.equal(created.body.user.isAdmin, false);
+  assertUserShape(created.body.user);
+
+  const createdLogin = await createClient().request("/api/auth/login", {
+    method: "POST",
+    body: { username: createdName, password: PASSWORD },
+  });
+  assert.equal(createdLogin.status, 200);
+  assert.equal(createdLogin.body.user.isAdmin, false);
+
+  const enabled = await adminClient.request("/api/admin/settings", {
+    method: "PATCH",
+    body: { selfSignupEnabled: true },
+  });
+  assert.equal(enabled.body.selfSignupEnabled, true);
+
+  const openAgain = await createClient().request("/api/auth/register", {
+    method: "POST",
+    body: { username: uniqueUsername("open"), password: PASSWORD },
+  });
+  assert.equal(openAgain.status, 201);
+  assert.equal(openAgain.body.user.isAdmin, false);
 });
 
 test("register creates a user and a session cookie", async () => {

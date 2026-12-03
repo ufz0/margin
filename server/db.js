@@ -11,6 +11,7 @@ const SCHEMA = `
     password_salt TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     color TEXT NOT NULL,
+    is_admin INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
 
@@ -45,6 +46,11 @@ const SCHEMA = `
 
   CREATE INDEX IF NOT EXISTS idx_documents_folder ON documents(folder_id);
   CREATE INDEX IF NOT EXISTS idx_documents_updated ON documents(updated_at);
+
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 `;
 
 export function getDb() {
@@ -59,6 +65,17 @@ export function getDb() {
     PRAGMA synchronous = NORMAL;
   `);
   db.exec(SCHEMA);
+
+  // Add columns/indexes introduced after the first schema revision.
+  const userColumns = db.prepare("PRAGMA table_info(users)").all();
+  if (!userColumns.some((column) => column.name === "is_admin")) {
+    db.exec("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0");
+  }
+
+  // Self-signup is on until an administrator turns it off.
+  db.prepare(
+    "INSERT OR IGNORE INTO settings (key, value) VALUES ('self_signup_enabled', 'true')",
+  ).run();
 
   // Expired sessions are worthless and cheap to clear at boot.
   db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
@@ -80,8 +97,22 @@ export function toUser(row) {
     id: row.id,
     username: row.username,
     color: row.color,
+    isAdmin: Boolean(row.is_admin),
     createdAt: row.created_at,
   };
+}
+
+export function getSelfSignupEnabled(db = getDb()) {
+  const row = db.prepare("SELECT value FROM settings WHERE key = 'self_signup_enabled'").get();
+  return row?.value !== "false";
+}
+
+export function setSelfSignupEnabled(enabled, db = getDb()) {
+  db.prepare(
+    `INSERT INTO settings (key, value) VALUES ('self_signup_enabled', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+  ).run(enabled ? "true" : "false");
+  return Boolean(enabled);
 }
 
 export function toFolder(row) {

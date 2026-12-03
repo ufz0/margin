@@ -6,15 +6,11 @@ import {
   Folder,
   LogoMark,
   Moon,
+  Shield,
   Sun,
   Users,
 } from "../components/Icons.jsx";
 import "./auth.css";
-
-const DEMO_ACCOUNTS = [
-  { username: "alice", password: "margin1234" },
-  { username: "bob", password: "margin1234" },
-];
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]+$/;
 
@@ -60,8 +56,11 @@ export default function AuthPage({
   onClearError,
   theme = "light",
   onToggleTheme,
+  allowRegister = true,
+  firstUser = false,
 }) {
-  const initialMode = mode === "register" ? "register" : "login";
+  const initialMode =
+    allowRegister && (mode === "register" || firstUser) ? "register" : "login";
   const [formMode, setFormMode] = useState(initialMode);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -80,8 +79,8 @@ export default function AuthPage({
   const loginTabRef = useRef(null);
   const registerTabRef = useRef(null);
 
-  const isLogin = formMode === "login";
-  const errors = validateFields({ username, password, confirm }, formMode);
+  const isLogin = !allowRegister || formMode === "login";
+  const errors = validateFields({ username, password, confirm }, isLogin ? "login" : "register");
 
   const usernameError = touched.username || submitted ? errors.username : undefined;
   const passwordError = touched.password || submitted ? errors.password : undefined;
@@ -113,6 +112,7 @@ export default function AuthPage({
   };
 
   const changeMode = (next) => {
+    if (next === "register" && !allowRegister) return;
     if (next === formModeRef.current) return;
     formModeRef.current = next;
     setFormMode(next);
@@ -122,6 +122,16 @@ export default function AuthPage({
     resetValidation();
     if (error) onClearError?.();
   };
+
+  // An administrator can disable registration while this page is open.
+  useEffect(() => {
+    if (allowRegister || formModeRef.current !== "register") return;
+    formModeRef.current = "login";
+    setFormMode("login");
+    setConfirm("");
+    setShowPassword(false);
+    resetValidation();
+  }, [allowRegister]);
 
   // The mode prop is an initial value; if the parent changes it, follow along
   // without discarding whatever the person has typed as their username.
@@ -212,23 +222,6 @@ export default function AuthPage({
     }
   };
 
-  const fillDemoAccount = (account) => {
-    if (busy) return;
-
-    if (formModeRef.current !== "login") {
-      formModeRef.current = "login";
-      setFormMode("login");
-      setConfirm("");
-      setShowPassword(false);
-    }
-
-    setUsername(account.username);
-    setPassword(account.password);
-    resetValidation();
-    if (error) onClearError?.();
-    setFocusTarget("submit");
-  };
-
   return (
     <div className="auth-page">
       <section className="auth-brand-panel" aria-labelledby="auth-brand-title">
@@ -271,7 +264,7 @@ export default function AuthPage({
                 <p className="auth-mock-line">
                   A shared place for the
                   <span className="auth-mock-cursor">
-                    <span className="auth-mock-cursor-label">alice</span>
+                    <span className="auth-mock-cursor-label">sam</span>
                   </span>
                 </p>
                 <p className="auth-mock-line">small things worth keeping.</p>
@@ -336,38 +329,42 @@ export default function AuthPage({
         </header>
 
         <div className="auth-form-wrap">
-          <div className="auth-tabs" role="tablist" aria-label="Account access">
-            <button
-              ref={loginTabRef}
-              type="button"
-              role="tab"
-              id="auth-tab-login"
-              className="auth-tab"
-              aria-selected={isLogin}
-              aria-controls="auth-form"
-              tabIndex={isLogin ? 0 : -1}
-              onClick={() => changeMode("login")}
-              onKeyDown={handleTabKeyDown}
-              disabled={busy}
-            >
-              Sign in
-            </button>
-            <button
-              ref={registerTabRef}
-              type="button"
-              role="tab"
-              id="auth-tab-register"
-              className="auth-tab"
-              aria-selected={!isLogin}
-              aria-controls="auth-form"
-              tabIndex={isLogin ? -1 : 0}
-              onClick={() => changeMode("register")}
-              onKeyDown={handleTabKeyDown}
-              disabled={busy}
-            >
-              Create account
-            </button>
-          </div>
+          {allowRegister ? (
+            <div className="auth-tabs" role="tablist" aria-label="Account access">
+              <button
+                ref={loginTabRef}
+                type="button"
+                role="tab"
+                id="auth-tab-login"
+                className="auth-tab"
+                aria-selected={isLogin}
+                aria-controls="auth-form"
+                tabIndex={isLogin ? 0 : -1}
+                onClick={() => changeMode("login")}
+                onKeyDown={handleTabKeyDown}
+                disabled={busy}
+              >
+                Sign in
+              </button>
+              <button
+                ref={registerTabRef}
+                type="button"
+                role="tab"
+                id="auth-tab-register"
+                className="auth-tab"
+                aria-selected={!isLogin}
+                aria-controls="auth-form"
+                tabIndex={isLogin ? -1 : 0}
+                onClick={() => changeMode("register")}
+                onKeyDown={handleTabKeyDown}
+                disabled={busy}
+              >
+                Create account
+              </button>
+            </div>
+          ) : (
+            <p className="auth-tab-single">Sign in</p>
+          )}
 
           <h1 className="auth-title" id="auth-title">
             {isLogin ? "Welcome back" : "Create your account"}
@@ -375,8 +372,22 @@ export default function AuthPage({
           <p className="auth-subtitle">
             {isLogin
               ? "Sign in to pick up your team's documents where you left off."
-              : "Choose a username and password. You'll join the shared workspace right away."}
+              : firstUser
+                ? "This is a new workspace. The first account becomes its administrator."
+                : "Choose a username and password. You'll join the shared workspace right away."}
           </p>
+
+          {!allowRegister ? (
+            <div className="auth-notice" role="status">
+              <Shield size={16} aria-hidden="true" />
+              <span>Self-signup is off. Ask an administrator to create an account for you.</span>
+            </div>
+          ) : firstUser ? (
+            <div className="auth-notice is-accent" role="status">
+              <Shield size={16} aria-hidden="true" />
+              <span>You are creating the administrator account for this workspace.</span>
+            </div>
+          ) : null}
 
           <form
             className="auth-form"
@@ -515,32 +526,6 @@ export default function AuthPage({
                   : "Create account"}
             </button>
           </form>
-
-          <section className="auth-demo" aria-labelledby="auth-demo-title">
-            <p className="auth-demo-title" id="auth-demo-title">
-              Want to look around? Use the demo workspace.
-            </p>
-            <p className="auth-demo-copy">
-              Documents are shared. Sign in as alice in one browser and bob in another to see
-              live editing.
-            </p>
-            <div className="auth-demo-accounts">
-              {DEMO_ACCOUNTS.map((account) => (
-                <button
-                  key={account.username}
-                  type="button"
-                  className="auth-demo-account"
-                  onClick={() => fillDemoAccount(account)}
-                  aria-label={`Fill in the ${account.username} demo account, password ${account.password}`}
-                  disabled={busy}
-                >
-                  <span className="auth-demo-account-name">{account.username}</span>
-                  <span className="auth-demo-account-pass">{account.password}</span>
-                  <span className="auth-demo-account-action">Fill</span>
-                </button>
-              ))}
-            </div>
-          </section>
 
           <p className="auth-legal">By continuing you agree to keep things kind.</p>
         </div>

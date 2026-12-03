@@ -12,8 +12,7 @@
     "start": "NODE_ENV=production node server/index.js",
     "preview": "vite preview",
     "test:api": "node tests/api.test.js",
-    "test:e2e": "playwright test",
-    "seed:demo": "node server/seed.js"
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@codemirror/commands": "^6.8.1",

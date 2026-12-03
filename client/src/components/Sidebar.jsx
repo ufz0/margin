@@ -17,6 +17,8 @@ import {
   PanelLeft,
   Pencil,
   Plus,
+  Settings,
+  Shield,
   Sun,
   Trash,
   X,
@@ -70,6 +72,7 @@ export default function Sidebar({
   onDeleteFolder,
   onMoveFolder,
   onSignOut,
+  onOpenAdmin,
   theme,
   onToggleTheme,
   onClose,
@@ -485,6 +488,19 @@ export default function Sidebar({
   const accountMenuItems = useMemo(() => {
     const ThemeIcon = isDark ? Sun : Moon;
     return [
+      ...(user?.isAdmin
+        ? [
+            {
+              key: "admin",
+              label: "Admin settings",
+              icon: Settings,
+              onSelect: () => {
+                Promise.resolve(onOpenAdmin?.()).catch(() => {});
+              },
+            },
+            { key: "admin-separator", separator: true },
+          ]
+        : []),
       {
         key: "theme",
         label: themeLabel,
@@ -504,7 +520,7 @@ export default function Sidebar({
         },
       },
     ];
-  }, [isDark, themeLabel, onToggleTheme, onSignOut, accountMenuAnchor]);
+  }, [isDark, themeLabel, onToggleTheme, onSignOut, onOpenAdmin, user?.isAdmin, accountMenuAnchor]);
 
   const rowMenuLabel = rowMenu?.kind === "folder" ? "Folder actions" : "Document actions";
   const dialogKey = dialog
@@ -647,6 +663,12 @@ export default function Sidebar({
               <span className="sidebar-account-text">
                 <span className="sidebar-username truncate">{username}</span>
                 <span className="sidebar-account-meta">
+                  {user?.isAdmin ? (
+                    <span className="sidebar-admin-badge">
+                      <Shield size={10} aria-hidden="true" />
+                      Admin
+                    </span>
+                  ) : null}
                   {documentCount} {documentCount === 1 ? "document" : "documents"}
                 </span>
               </span>

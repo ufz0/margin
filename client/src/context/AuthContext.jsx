@@ -3,11 +3,34 @@ import { api } from "../lib/api";
 
 const AuthContext = createContext(null);
 
+const DEFAULT_AUTH_CONFIG = { selfSignupEnabled: true, hasUsers: false };
+
 export function AuthProvider({ children }) {
   // undefined = still checking the session, null = signed out, object = signed in
   const [user, setUser] = useState(undefined);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [authConfig, setAuthConfig] = useState(DEFAULT_AUTH_CONFIG);
+  const [configReady, setConfigReady] = useState(false);
+
+  const loadAuthConfig = useCallback(async () => {
+    try {
+      const data = await api("/auth/config");
+      setAuthConfig({
+        selfSignupEnabled: data.selfSignupEnabled !== false,
+        hasUsers: Boolean(data.hasUsers),
+      });
+    } catch {
+      // The sign-in screen still works with the defaults if this request fails.
+      setAuthConfig(DEFAULT_AUTH_CONFIG);
+    } finally {
+      setConfigReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAuthConfig();
+  }, [loadAuthConfig]);
 
   useEffect(() => {
     let cancelled = false;
@@ -68,13 +91,25 @@ export function AuthProvider({ children }) {
     }
     setUser(null);
     setError(null);
-  }, []);
+    await loadAuthConfig();
+  }, [loadAuthConfig]);
 
   const clearError = useCallback(() => setError(null), []);
 
   const value = useMemo(
-    () => ({ user, error, busy, login, register, logout, clearError }),
-    [user, error, busy, login, register, logout, clearError],
+    () => ({
+      user,
+      error,
+      busy,
+      loading: user === undefined || !configReady,
+      authConfig,
+      login,
+      register,
+      logout,
+      clearError,
+      refreshAuthConfig: loadAuthConfig,
+    }),
+    [user, error, busy, configReady, authConfig, login, register, logout, clearError, loadAuthConfig],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

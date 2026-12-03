@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Router } from "express";
 import { COOKIE_SECURE } from "./config.js";
-import { getDb, toUser } from "./db.js";
+import { getDb, getSelfSignupEnabled, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 
@@ -60,7 +60,7 @@ export function getUserForSession(token) {
 
   const row = getDb()
     .prepare(
-      `SELECT u.id, u.username, u.color, u.created_at, s.expires_at
+      `SELECT u.id, u.username, u.color, u.is_admin, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`,
@@ -122,12 +122,24 @@ export function requireAuth(req, res, next) {
   next();
 }
 
+export function requireAdmin(req, res, next) {
+  if (!req.user) {
+    res.status(401).json({ error: "Not signed in" });
+    return;
+  }
+  if (!req.user.isAdmin) {
+    res.status(403).json({ error: "Admin access required." });
+    return;
+  }
+  next();
+}
+
 export function authenticateUpgrade(request) {
   const token = parseCookieHeader(request.headers?.cookie)[SESSION_COOKIE];
   return getUserForSession(token);
 }
 
-function validateUsername(value) {
+export function validateUsername(value) {
   if (typeof value !== "string") {
     throw new HttpError(400, "Username is required.");
   }
@@ -141,39 +153,55 @@ function validateUsername(value) {
   return username;
 }
 
-function validateNewPassword(value) {
+export function validateNewPassword(value) {
   if (typeof value !== "string" || value.length < 8 || value.length > 128) {
     throw new HttpError(400, "Password must be 8–128 characters.");
   }
   return value;
 }
 
+export function pickUserColor() {
+  return USER_COLORS[Math.floor(Math.random() * USER_COLORS.length)];
+}
+
 export const authRouter = Router();
+
+authRouter.get("/config", (_req, res) => {
+  const db = getDb();
+  const { count } = db.prepare("SELECT COUNT(*) AS count FROM users").get();
+  res.json({
+    selfSignupEnabled: getSelfSignupEnabled(db),
+    hasUsers: count > 0,
+  });
+});
 
 authRouter.post("/register", async (req, res) => {
   const username = validateUsername(req.body?.username);
   const password = validateNewPassword(req.body?.password);
-  const db = getDb();
-
-  const existing = db
-    .prepare("SELECT id FROM users WHERE username_lower = ?")
-    .get(username.toLowerCase());
-  if (existing) {
-    throw new HttpError(409, "That username is already taken.");
-  }
-
   const { salt, hash } = await hashPassword(password);
+  const db = getDb();
   const user = {
     id: randomUUID(),
     username,
-    color: USER_COLORS[Math.floor(Math.random() * USER_COLORS.length)],
+    color: pickUserColor(),
+    isAdmin: false,
     createdAt: Date.now(),
   };
 
+  // The first account bootstraps the workspace and becomes its administrator.
+  // The transaction makes that decision safe when registrations race.
+  db.exec("BEGIN IMMEDIATE");
   try {
+    const { count } = db.prepare("SELECT COUNT(*) AS count FROM users").get();
+    if (count > 0 && !getSelfSignupEnabled(db)) {
+      throw new HttpError(403, "Self sign-up is disabled. Ask an admin to create your account.");
+    }
+
+    user.isAdmin = count === 0;
     db.prepare(
-      `INSERT INTO users (id, username, username_lower, password_salt, password_hash, color, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users
+         (id, username, username_lower, password_salt, password_hash, color, is_admin, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       user.id,
       user.username,
@@ -181,9 +209,17 @@ authRouter.post("/register", async (req, res) => {
       salt,
       hash,
       user.color,
+      user.isAdmin ? 1 : 0,
       user.createdAt,
     );
+    db.exec("COMMIT");
   } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // The transaction may already have been rolled back by SQLite.
+    }
+    if (error instanceof HttpError) throw error;
     if (/UNIQUE constraint failed/i.test(error.message)) {
       throw new HttpError(409, "That username is already taken.");
     }
@@ -203,7 +239,7 @@ authRouter.post("/login", async (req, res) => {
 
   const row = getDb()
     .prepare(
-      `SELECT id, username, username_lower, password_salt, password_hash, color, created_at
+      `SELECT id, username, username_lower, password_salt, password_hash, color, is_admin, created_at
        FROM users WHERE username_lower = ?`,
     )
     .get(rawUsername.trim().toLowerCase());

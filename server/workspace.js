@@ -324,7 +324,7 @@ workspaceRouter.delete("/documents/:id", requireAuth, async (req, res) => {
 workspaceRouter.get("/users", requireAuth, (_req, res) => {
   const users = getDb()
     .prepare(
-      `SELECT id, username, color, created_at
+      `SELECT id, username, color, is_admin, created_at
        FROM users
        ORDER BY created_at ASC, username COLLATE NOCASE ASC`,
     )

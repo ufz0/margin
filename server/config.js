@@ -25,7 +25,6 @@ export const PORT = Number.isInteger(parsedPort) && parsedPort >= 0 ? parsedPort
 export const HOST = process.env.HOST || "0.0.0.0";
 export const NODE_ENV = process.env.NODE_ENV || "development";
 export const IS_PRODUCTION = NODE_ENV === "production";
-export const SEED_DEMO = (process.env.SEED_DEMO ?? "true").toLowerCase() !== "false";
 export const COOKIE_SECURE = process.env.COOKIE_SECURE === "true";
 
 export function ensureDataDirs() {

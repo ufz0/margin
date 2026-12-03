@@ -8,7 +8,7 @@ export function uniqueName(prefix) {
   return `${prefix}${suffix}`.slice(0, 32);
 }
 
-export const PASSWORD = "margin1234";
+export const PASSWORD = "test-pass-1234";
 
 export async function register(page, username, password = PASSWORD) {
   await page.goto("/");

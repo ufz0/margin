@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./context/AuthContext.jsx";
 import { useWorkspace } from "./hooks/useWorkspace.js";
 import AuthPage from "./pages/AuthPage.jsx";
+import AdminSettings from "./pages/AdminSettings.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import EmptyState from "./components/EmptyState.jsx";
 import EditorPane from "./editor/EditorPane.jsx";
@@ -21,8 +22,19 @@ function initialTheme() {
 }
 
 export default function App() {
-  const { user, loading: authLoading, busy, error, login, register, logout, clearError } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    busy,
+    error,
+    login,
+    register,
+    logout,
+    clearError,
+    authConfig,
+  } = useAuth();
   const [theme, setTheme] = useState(initialTheme);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     if (localStorage.getItem("margin-sidebar") === "closed") return false;
     // On phones the drawer should open only on request; on desktop it is part of the shell.
@@ -114,11 +126,25 @@ export default function App() {
   const handleCreateDocument = useCallback(
     async (title, folderId = null) => {
       const document = await workspace.createDocument(title, folderId);
+      setAdminOpen(false);
       openDocument(document.id);
       return document;
     },
     [workspace, openDocument],
   );
+
+  const openDocumentFromSidebar = useCallback(
+    (id) => {
+      setAdminOpen(false);
+      openDocument(id);
+    },
+    [openDocument],
+  );
+
+  const openAdminSettings = useCallback(() => {
+    setAdminOpen(true);
+    if (window.matchMedia(MOBILE_BREAKPOINT).matches) setSidebarOpen(false);
+  }, []);
 
   const handleDeleteDocument = useCallback(
     async (id) => {
@@ -136,10 +162,15 @@ export default function App() {
   const handleSignOut = useCallback(async () => {
     await logout();
     autoOpened.current = false;
+    setAdminOpen(false);
     setActiveId(null);
     localStorage.removeItem("margin-last-doc");
     window.history.replaceState(null, "", window.location.pathname);
   }, [logout]);
+
+  useEffect(() => {
+    if (!user?.isAdmin) setAdminOpen(false);
+  }, [user]);
 
   if (authLoading) {
     return (
@@ -160,6 +191,8 @@ export default function App() {
         onClearError={clearError}
         theme={theme}
         onToggleTheme={toggleTheme}
+        allowRegister={authConfig.selfSignupEnabled || !authConfig.hasUsers}
+        firstUser={!authConfig.hasUsers}
       />
     );
   }
@@ -174,7 +207,8 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onClose={() => setSidebarOpen(false)}
-        onOpenDocument={openDocument}
+        onOpenDocument={openDocumentFromSidebar}
+        onOpenAdmin={openAdminSettings}
         onCreateDocument={handleCreateDocument}
         onCreateFolder={workspace.createFolder}
         onRenameDocument={workspace.renameDocument}
@@ -187,7 +221,9 @@ export default function App() {
       />
 
       <main className="app-main">
-        {treeLoading ? (
+        {adminOpen && user.isAdmin ? (
+          <AdminSettings user={user} onClose={() => setAdminOpen(false)} />
+        ) : treeLoading ? (
           <div className="main-loading">
             <div className="spinner" aria-label="Loading documents" />
           </div>
@@ -214,7 +250,7 @@ export default function App() {
           <EmptyState
             user={user}
             documents={tree.documents}
-            onOpenDocument={openDocument}
+            onOpenDocument={openDocumentFromSidebar}
             onCreateDocument={() => handleCreateDocument("", null)}
             onToggleSidebar={() => setSidebarOpen((open) => !open)}
             sidebarOpen={sidebarOpen}
