@@ -14,7 +14,6 @@ import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view
 const hide = Decoration.replace({});
 const mutedMark = Decoration.mark({ class: "cm-md-mark" });
 const inlineCode = Decoration.mark({ class: "cm-md-inline-code" });
-const linkText = Decoration.mark({ class: "cm-md-link" });
 const codeInfo = Decoration.mark({ class: "cm-md-code-info" });
 const tablePipe = Decoration.mark({ class: "cm-md-table-pipe" });
 const orderedMark = Decoration.mark({ class: "cm-md-ordered-mark" });
@@ -53,6 +52,16 @@ function plainInline(text) {
     .replace(/`([^`]+)`/g, "$1")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+}
+
+function linkDecoration(state, node) {
+  const urlNode = node.getChild("URL");
+  let href = urlNode ? state.doc.sliceString(urlNode.from, urlNode.to).trim() : "";
+  if (href.startsWith("<") && href.endsWith(">")) href = href.slice(1, -1).trim();
+  return Decoration.mark({
+    class: "cm-md-link",
+    attributes: { title: href ? `Open ${href}` : "Open link" },
+  });
 }
 
 function splitTableRow(line) {
@@ -381,8 +390,10 @@ function buildDecorations(state, focused) {
         return false;
       }
 
-      if (name === "Link") {
-        if (!isRevealed(node.from, node.to)) ranges.push(linkText.range(node.from, node.to));
+      if (name === "Link" || name === "Autolink") {
+        if (name === "Autolink" || !isRevealed(node.from, node.to)) {
+          ranges.push(linkDecoration(state, node).range(node.from, node.to));
+        }
         return true;
       }
 

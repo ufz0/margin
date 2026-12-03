@@ -281,3 +281,37 @@ export const WifiOff = (p) => (
     <path d="M12 19h.01" />
   </Svg>
 );
+
+export const Bold = (p) => (
+  <Svg {...p}>
+    <path d="M7 4.5h6.2a3.75 3.75 0 0 1 0 7.5H7z" />
+    <path d="M7 12h7a3.75 3.75 0 0 1 0 7.5H7z" />
+  </Svg>
+);
+
+export const Italic = (p) => (
+  <Svg {...p}>
+    <path d="M19 4h-8M13 20H5M15 4 9 20" />
+  </Svg>
+);
+
+export const Strikethrough = (p) => (
+  <Svg {...p}>
+    <path d="M16.5 6.2A4.7 4.7 0 0 0 12.3 4C9.7 4 7.6 5.4 7.6 7.5c0 1.6 1.1 2.7 3.4 3.4" />
+    <path d="M7.5 17.8A4.7 4.7 0 0 0 11.7 20c2.6 0 4.7-1.4 4.7-3.5 0-1.6-1.1-2.7-3.4-3.4" />
+    <path d="M4 12h16" />
+  </Svg>
+);
+
+export const Code = (p) => (
+  <Svg {...p}>
+    <path d="m8 6-6 6 6 6M16 6l6 6-6 6" />
+  </Svg>
+);
+
+export const Link = (p) => (
+  <Svg {...p}>
+    <path d="M10 13.5a5 5 0 0 0 7.1.4l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1" />
+    <path d="M14 10.5a5 5 0 0 0-7.1-.4l-2 2a5 5 0 0 0 7.1 7.1l1.1-1.1" />
+  </Svg>
+);

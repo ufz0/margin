@@ -333,6 +333,100 @@ test.describe("markdown editor", () => {
   });
 });
 
+test.describe("selection formatting", () => {
+  test("opens links and formats selected text from the floating bubble", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_format_");
+    const title = uniqueName("Format bubble ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await insertEditorText(
+      page,
+      [
+        "",
+        "Visit [the docs](https://example.com) for details.",
+        "",
+        "A line above so the bubble has room.",
+        "",
+        "Plain text to style.",
+      ].join("\n"),
+    );
+
+    // Links in rendered markdown open in a new tab.
+    await page.evaluate(() => {
+      window.__openedLinks = [];
+      window.open = (url) => {
+        window.__openedLinks.push(url);
+        return null;
+      };
+    });
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.waitForTimeout(400);
+
+    const link = page.locator(".cm-md-link").filter({ hasText: "the docs" });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute("title", /Open https:\/\/example\.com/);
+    await link.click();
+    await expect
+      .poll(() => page.evaluate(() => window.__openedLinks))
+      .toEqual(["https://example.com/"]);
+
+    // Double-clicking a word selects it and shows the bubble.
+    const line = page
+      .locator(".cm-line")
+      .filter({ hasText: "text to style" })
+      .first();
+    const wordPoint = await line.evaluate((element) => {
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node) {
+        const index = node.textContent.indexOf("Plain");
+        if (index >= 0) {
+          const range = document.createRange();
+          range.setStart(node, index);
+          range.setEnd(node, index + "Plain".length);
+          const rect = range.getBoundingClientRect();
+          return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        }
+        node = walker.nextNode();
+      }
+      return null;
+    });
+    expect(wordPoint).not.toBeNull();
+    await page.mouse.dblclick(wordPoint.x, wordPoint.y);
+
+    const toolbar = page.getByRole("toolbar", { name: "Text formatting" });
+    await expect(toolbar).toBeVisible();
+    await expect(toolbar).toHaveClass(/is-above/);
+
+    for (const [label, marker] of [
+      ["Bold", "**Plain**"],
+      ["Italic", "*Plain*"],
+      ["Strikethrough", "~~Plain~~"],
+      ["Inline code", "`Plain`"],
+    ]) {
+      await toolbar.getByRole("button", { name: label }).click();
+      await expect(line).toContainText(marker);
+      await toolbar.getByRole("button", { name: label }).click();
+      await expect(line).not.toContainText(marker);
+    }
+
+    // The link button wraps the selection and pre-fills on a second click.
+    await toolbar.getByRole("button", { name: "Add link" }).click();
+    const urlInput = toolbar.getByLabel("Link URL");
+    await expect(urlInput).toBeFocused();
+    await urlInput.fill("example.com");
+    await urlInput.press("Enter");
+    await expect(line).toContainText("[Plain](https://example.com)");
+
+    await toolbar.getByRole("button", { name: "Edit link" }).click();
+    await expect(toolbar.getByLabel("Link URL")).toHaveValue("https://example.com");
+    await toolbar.getByLabel("Link URL").press("Escape");
+    await expect(toolbar.getByLabel("Link URL")).toHaveCount(0);
+  });
+});
+
 test.describe("responsive layout", () => {
   test("works at 360px without overflow and the sidebar behaves as a drawer", async ({ page }) => {
     test.setTimeout(90_000);

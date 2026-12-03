@@ -21,6 +21,9 @@ import { tags } from "@lezer/highlight";
 import { Folder, PanelLeft, Users } from "../components/Icons.jsx";
 import { useCollaboration } from "./useCollaboration.js";
 import { liveMarkdown } from "./livePreview.js";
+import { clickableLinks } from "./clickableLinks.js";
+import { applyLink, selectionFormats, toggleInlineFormat } from "./formatting.js";
+import SelectionToolbar from "./SelectionToolbar.jsx";
 import "./editor.css";
 
 const markdownHighlightStyle = HighlightStyle.define([
@@ -242,6 +245,10 @@ export default function EditorPane({
 
   const hostRef = useRef(null);
   const viewRef = useRef(null);
+  const workspaceRef = useRef(null);
+  const toolbarRef = useRef(null);
+  const pointerSelectingRef = useRef(false);
+  const toolbarFrameRef = useRef(0);
   const initialSelectionRef = useRef(false);
   const titleFocusRef = useRef(false);
   const titleEscapedRef = useRef(false);
@@ -250,6 +257,7 @@ export default function EditorPane({
   const savingRef = useRef(false);
   const titleSaveTokenRef = useRef(0);
   const titleErrorTimerRef = useRef(null);
+  const [selectionToolbar, setSelectionToolbar] = useState(null);
 
   useEffect(() => {
     const incoming = doc.title ?? "";
@@ -267,6 +275,149 @@ export default function EditorPane({
         window.clearTimeout(titleErrorTimerRef.current);
       }
     };
+  }, []);
+
+  const syncSelectionToolbar = useCallback(() => {
+    const view = viewRef.current;
+    const workspace = workspaceRef.current;
+    if (!view || !workspace || pointerSelectingRef.current) return;
+
+    const selection = view.state.selection.main;
+    if (selection.empty) {
+      setSelectionToolbar(null);
+      return;
+    }
+
+    const start = view.coordsAtPos(selection.from);
+    const end = view.coordsAtPos(selection.to);
+    if (!start && !end) {
+      setSelectionToolbar(null);
+      return;
+    }
+
+    const first = start ?? end;
+    const last = end ?? start;
+    const rect = workspace.getBoundingClientRect();
+    const sameLine = !start || !end ? true : Math.abs(start.top - end.top) < 2;
+    const anchorLeft = sameLine ? (first.left + last.right) / 2 : (first.left + first.right) / 2;
+    // The widest toolbar (the link field) is about 300px, so keep its center
+    // far enough from both edges to stay fully visible.
+    const halfWidth = 150;
+    const margin = 16;
+    const minLeft = margin + halfWidth;
+    const maxLeft = Math.max(minLeft, rect.width - margin - halfWidth);
+    const left = Math.round(
+      Math.min(Math.max(anchorLeft - rect.left, minLeft), maxLeft),
+    );
+
+    const spaceAbove = Math.min(first.top, last.top) - rect.top;
+    const placement = spaceAbove >= 52 ? "above" : "below";
+    const top =
+      placement === "above"
+        ? Math.round(Math.min(first.top, last.top) - rect.top - 8)
+        : Math.round(Math.max(first.bottom, last.bottom) - rect.top + 8);
+
+    const active = selectionFormats(view.state, selection.from, selection.to);
+
+    setSelectionToolbar((previous) => {
+      if (
+        previous &&
+        previous.from === selection.from &&
+        previous.to === selection.to &&
+        previous.left === left &&
+        previous.top === top &&
+        previous.placement === placement &&
+        previous.active.bold === active.bold &&
+        previous.active.italic === active.italic &&
+        previous.active.strikethrough === active.strikethrough &&
+        previous.active.code === active.code &&
+        previous.active.link === active.link &&
+        previous.active.linkHref === active.linkHref
+      ) {
+        return previous;
+      }
+      return {
+        from: selection.from,
+        to: selection.to,
+        left,
+        top,
+        placement,
+        active,
+      };
+    });
+  }, []);
+
+  const scheduleSelectionToolbar = useCallback(() => {
+    if (toolbarFrameRef.current) return;
+    toolbarFrameRef.current = requestAnimationFrame(() => {
+      toolbarFrameRef.current = 0;
+      syncSelectionToolbar();
+    });
+  }, [syncSelectionToolbar]);
+
+  useEffect(() => {
+    return () => {
+      if (toolbarFrameRef.current) {
+        cancelAnimationFrame(toolbarFrameRef.current);
+        toolbarFrameRef.current = 0;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const release = () => {
+      if (!pointerSelectingRef.current) return;
+      pointerSelectingRef.current = false;
+      scheduleSelectionToolbar();
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+  }, [scheduleSelectionToolbar]);
+
+  useEffect(() => {
+    const hideOnOutsidePointer = (event) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (hostRef.current?.contains(target) || toolbarRef.current?.contains(target)) return;
+      setSelectionToolbar(null);
+    };
+    document.addEventListener("pointerdown", hideOnOutsidePointer, true);
+    return () => document.removeEventListener("pointerdown", hideOnOutsidePointer, true);
+  }, []);
+
+  const handleEditorPointerDown = useCallback(() => {
+    pointerSelectingRef.current = true;
+    setSelectionToolbar((current) => (current ? null : current));
+  }, []);
+
+  const handleEditorBlur = useCallback((event) => {
+    const next = event.relatedTarget;
+    if (next instanceof Node) {
+      if (toolbarRef.current?.contains(next) || hostRef.current?.contains(next)) return;
+    }
+    setSelectionToolbar(null);
+  }, []);
+
+  const focusEditor = useCallback(() => {
+    viewRef.current?.focus();
+  }, []);
+
+  const handleFormat = useCallback((kind) => {
+    const view = viewRef.current;
+    if (!view) return;
+    toggleInlineFormat(view, kind);
+    view.focus();
+  }, []);
+
+  const handleApplyLink = useCallback((href) => {
+    const view = viewRef.current;
+    if (!view) return;
+    applyLink(view, href);
+    view.focus();
   }, []);
 
   useEffect(() => {
@@ -295,18 +446,29 @@ export default function EditorPane({
         keymap.of([...searchKeymap, ...yUndoManagerKeymap, ...defaultKeymap]),
         markdown({ base: markdownLanguage, codeLanguages: languages }),
         liveMarkdown(),
+        clickableLinks(),
+        EditorView.updateListener.of((update) => {
+          if (update.selectionSet || update.docChanged) scheduleSelectionToolbar();
+        }),
         yCollab(ytext, provider.awareness),
       ],
     });
 
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
+    setSelectionToolbar(null);
+
+    const scheduleOnScroll = () => scheduleSelectionToolbar();
+    view.scrollDOM.addEventListener("scroll", scheduleOnScroll, { passive: true });
+    window.addEventListener("resize", scheduleOnScroll);
 
     return () => {
+      view.scrollDOM.removeEventListener("scroll", scheduleOnScroll);
+      window.removeEventListener("resize", scheduleOnScroll);
       view.destroy();
       if (viewRef.current === view) viewRef.current = null;
     };
-  }, [ytext, provider]);
+  }, [ytext, provider, scheduleSelectionToolbar]);
 
   // Once the collaborative content arrives, start with the caret at the end
   // instead of revealing the first heading's markers on open.
@@ -536,10 +698,25 @@ export default function EditorPane({
         </div>
       </header>
 
-      <div className="editor-workspace" aria-busy={showLoading}>
+      <div className="editor-workspace" aria-busy={showLoading} ref={workspaceRef}>
         <div className="editor-column">
-          <div className="editor-host" ref={hostRef} />
+          <div
+            className="editor-host"
+            ref={hostRef}
+            onPointerDown={handleEditorPointerDown}
+            onBlur={handleEditorBlur}
+          />
         </div>
+
+        {selectionToolbar ? (
+          <SelectionToolbar
+            toolbar={selectionToolbar}
+            toolbarRef={toolbarRef}
+            onFormat={handleFormat}
+            onApplyLink={handleApplyLink}
+            onFocusEditor={focusEditor}
+          />
+        ) : null}
 
         {showLoading ? (
           <div className="editor-skeleton" aria-hidden="true">

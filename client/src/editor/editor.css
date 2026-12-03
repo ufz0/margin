@@ -309,7 +309,12 @@
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
-  cursor: text;
+  cursor: pointer;
+}
+
+.cm-md-link:hover {
+  color: var(--accent-hover);
+  text-decoration-thickness: 2px;
 }
 
 .cm-md-bullet {
@@ -440,6 +445,109 @@
   border-radius: 10px;
   object-fit: contain;
   cursor: text;
+}
+
+/* ---------- Selection formatting bubble ---------- */
+
+.format-toolbar {
+  position: absolute;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 16px);
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-family: var(--font-sans);
+  transform: translate(-50%, -100%);
+  user-select: none;
+  animation: format-toolbar-in 110ms ease-out;
+}
+
+.format-toolbar.is-below {
+  transform: translate(-50%, 0);
+}
+
+@keyframes format-toolbar-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.format-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.format-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.format-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-fill);
+}
+
+.format-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.format-sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--border);
+}
+
+.format-link-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 1px;
+}
+
+.format-link-input {
+  width: 210px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.format-link-input::placeholder {
+  color: var(--text-muted);
+}
+
+.format-link-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+@media (max-width: 560px) {
+  .format-link-input {
+    width: min(190px, 42vw);
+  }
 }
 
 @media (max-width: 640px) {
