@@ -84,6 +84,14 @@ function buildConnection(status, synced, connectionError, closedInfo) {
         title: "This document is no longer available. Anything you type stays in this tab.",
       };
     }
+    if (closedInfo.code === 4403) {
+      return {
+        key: "closed",
+        label: "Offline",
+        tone: "danger",
+        title: "You no longer have access to this document.",
+      };
+    }
     if (closedInfo.code === 4401) {
       return {
         key: "closed",
@@ -235,7 +243,7 @@ export function useCollaboration({ documentId, user }) {
 
     const handleClose = (event) => {
       const code = event && typeof event === "object" ? event.code : undefined;
-      if (code === 4401 || code === 4404) {
+      if (code === 4401 || code === 4403 || code === 4404) {
         setClosedInfo({ code, reason: event.reason || "" });
         setStatus("disconnected");
         setSynced(false);

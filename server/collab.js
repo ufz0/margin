@@ -4,6 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
+import { canAccessDocument } from "./access.js";
 import { authenticateUpgrade } from "./auth.js";
 import { getDb } from "./db.js";
 import {
@@ -32,6 +33,7 @@ function createRoom(documentId) {
     doc,
     awareness,
     conns: new Map(),
+    users: new Map(),
     saveTimer: null,
     saveChain: Promise.resolve(),
     ready: null,
@@ -165,6 +167,7 @@ function handleClose(room, ws) {
   if (!room.conns.has(ws)) return;
   const controlled = room.conns.get(ws);
   room.conns.delete(ws);
+  room.users.delete(ws);
 
   if (!room.deleted && !room.closing && controlled && controlled.size > 0) {
     awarenessProtocol.removeAwarenessStates(
@@ -254,9 +257,10 @@ function sendAwarenessSnapshot(room, ws) {
   safeSend(ws, encoding.toUint8Array(encoder));
 }
 
-function setupConnection(ws, documentId) {
+function setupConnection(ws, documentId, user) {
   const room = getRoom(documentId);
   room.conns.set(ws, new Set());
+  room.users.set(ws, user);
 
   let ready = false;
   const pending = [];
@@ -320,6 +324,7 @@ export async function deleteDocumentState(documentId) {
       }
     }
     room.conns.clear();
+    room.users.clear();
 
     await room.ready.catch(() => {});
     await room.saveChain.catch(() => {});
@@ -329,6 +334,28 @@ export async function deleteDocumentState(documentId) {
   }
 
   await deleteDocumentStateFile(documentId);
+}
+
+/**
+ * Closes connections whose user can no longer open a document after its
+ * access settings changed.
+ */
+export function pruneDocumentConnections(documentId) {
+  const room = rooms.get(documentId);
+  if (!room) return;
+
+  const row = getDb()
+    .prepare("SELECT id, created_by, visibility FROM documents WHERE id = ?")
+    .get(documentId);
+
+  for (const [ws, user] of room.users) {
+    if (row && canAccessDocument(row, user)) continue;
+    try {
+      ws.close(row ? 4403 : 4404, row ? "Access removed" : "Document not found");
+    } catch {
+      // The close handler will clean the connection up.
+    }
+  }
 }
 
 function rejectUpgrade(socket, status, message) {
@@ -371,14 +398,13 @@ function handleUpgrade(request, socket, head) {
     console.error(`[collab] Session lookup failed: ${error.message}`);
   }
 
-  let documentExists = false;
+  let document = null;
   if (user) {
     try {
-      documentExists = Boolean(
-        getDb()
-          .prepare("SELECT 1 AS found FROM documents WHERE id = ?")
-          .get(documentId),
-      );
+      const row = getDb()
+        .prepare("SELECT id, created_by, visibility FROM documents WHERE id = ?")
+        .get(documentId);
+      if (row && canAccessDocument(row, user)) document = row;
     } catch (error) {
       console.error(`[collab] Document lookup failed: ${error.message}`);
     }
@@ -390,11 +416,11 @@ function handleUpgrade(request, socket, head) {
         ws.close(4401, "Not signed in");
         return;
       }
-      if (!documentExists) {
+      if (!document) {
         ws.close(4404, "Document not found");
         return;
       }
-      setupConnection(ws, documentId);
+      setupConnection(ws, documentId, user);
     });
   } catch (error) {
     console.error(`[collab] Upgrade failed: ${error.message}`);
@@ -437,6 +463,7 @@ export async function closeCollab() {
         }
       }
       room.conns.clear();
+      room.users.clear();
 
       await room.ready.catch(() => {});
       await queueSave(room);

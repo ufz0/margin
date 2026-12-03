@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { test, expect } from "@playwright/test";
 import {
   PASSWORD,
@@ -424,6 +425,116 @@ test.describe("selection formatting", () => {
     await expect(toolbar.getByLabel("Link URL")).toHaveValue("https://example.com");
     await toolbar.getByLabel("Link URL").press("Escape");
     await expect(toolbar.getByLabel("Link URL")).toHaveCount(0);
+  });
+});
+
+test.describe("document tools", () => {
+  test("downloads markdown and creates items from the sidebar context menu", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_tools_");
+    const title = uniqueName("Download me ");
+    await register(page, username);
+    await createDocument(page, title);
+    await insertEditorText(page, "\nThis is the download body.\n");
+    await waitForEditorText(page, "This is the download body.");
+
+    const downloadPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download Markdown" }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe(`${title}.md`);
+    const markdown = await readFile(await download.path(), "utf8");
+    expect(markdown).toContain(`# ${title}`);
+    expect(markdown).toContain("This is the download body.");
+
+    const folder = uniqueName("Context folder ");
+    await page.locator(".sidebar-section-head").click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Create" });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "New document" })).toBeVisible();
+    await menu.getByRole("menuitem", { name: "New folder" }).click();
+
+    const folderDialog = page.getByRole("dialog", { name: "New folder" });
+    await folderDialog.getByLabel("Name").fill(folder);
+    await folderDialog.getByRole("button", { name: "Create folder" }).click();
+    await expect(page.locator(".sidebar").getByText(folder, { exact: true })).toBeVisible();
+
+    await page.locator(".sidebar").getByText(folder, { exact: true }).click({ button: "right" });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "New folder here" })).toBeVisible();
+    await menu.getByRole("menuitem", { name: "New document here" }).click();
+
+    const documentTitle = uniqueName("Inside context ");
+    const documentDialog = page.getByRole("dialog", { name: "New document" });
+    await expect(documentDialog).toContainText(folder);
+    await documentDialog.getByLabel("Title").fill(documentTitle);
+    await documentDialog.getByRole("button", { name: "Create document" }).click();
+    await expect(page.locator(".doc-title")).toHaveValue(documentTitle);
+    await expect(
+      page.locator(".sidebar").getByText(documentTitle, { exact: true }),
+    ).toBeVisible();
+  });
+
+  test("restricts a new document and grants access from the top right", async ({ browser }) => {
+    test.setTimeout(120_000);
+    const ownerName = uniqueName("e2e_owner_");
+    const guestName = uniqueName("e2e_guest_");
+    const title = uniqueName("Private note ");
+
+    const ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const guestContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const owner = await ownerContext.newPage();
+    const guest = await guestContext.newPage();
+
+    try {
+      await register(owner, ownerName);
+      await owner
+        .locator(".sidebar")
+        .getByRole("button", { name: "New document", exact: true })
+        .first()
+        .click();
+      const createDialog = owner.getByRole("dialog", { name: "New document" });
+      await createDialog.getByLabel("Title").fill(title);
+      await createDialog.getByRole("radio", { name: /Only people I choose/ }).check();
+      await createDialog.getByRole("button", { name: "Create document" }).click();
+      await expect(owner.locator(".doc-title")).toHaveValue(title);
+      await expect(owner.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+
+      await register(guest, guestName);
+      const guestTitles = await guest.evaluate(async () => {
+        const response = await fetch("/api/tree");
+        const data = await response.json();
+        return data.documents.map((document) => document.title);
+      });
+      expect(guestTitles).not.toContain(title);
+
+      await owner.getByRole("button", { name: "Access", exact: true }).click();
+      const accessDialog = owner.getByRole("dialog", { name: "Document access" });
+      await expect(accessDialog).toBeVisible();
+      await expect(
+        accessDialog.getByRole("radio", { name: /Only people with access/ }),
+      ).toBeChecked();
+
+      const allowGuest = accessDialog.getByRole("checkbox", { name: `Allow ${guestName}` });
+      await expect(allowGuest).toBeVisible();
+      await expect(allowGuest).not.toBeChecked();
+      await allowGuest.check();
+      await accessDialog.getByRole("button", { name: "Save access" }).click();
+      await expect(accessDialog).toBeHidden();
+
+      await guest.reload();
+      await expect(guest.locator(".app-shell")).toBeVisible({ timeout: 20_000 });
+      const row = guest.locator(".sidebar").getByText(title, { exact: true });
+      await expect(row).toBeVisible({ timeout: 25_000 });
+      await row.click();
+      await expect(guest.locator(".doc-title")).toHaveValue(title, { timeout: 15_000 });
+      await expect(
+        guest.getByRole("button", { name: "Access", exact: true }),
+      ).toHaveCount(0);
+      await expect(guest.getByRole("button", { name: "Download Markdown" })).toBeVisible();
+    } finally {
+      await ownerContext.close();
+      await guestContext.close();
+    }
   });
 });
 

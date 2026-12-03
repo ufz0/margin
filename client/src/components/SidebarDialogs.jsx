@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Folder, Loader } from "./Icons.jsx";
+import { AlertCircle, Folder, Loader, Lock, Users } from "./Icons.jsx";
 import {
   folderDisplayName,
   getFolderOptions,
@@ -143,6 +143,7 @@ export default function SidebarDialogs({
     dialog.type === "rename-document" || dialog.type === "rename-folder" ? dialog.name ?? "" : "",
   );
   const [destination, setDestination] = useState(() => initialDestination(dialog, folderOptions));
+  const [visibility, setVisibility] = useState("workspace");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -260,7 +261,7 @@ export default function SidebarDialogs({
     try {
       switch (dialog.type) {
         case "create-document":
-          await onCreateDocument(trimmed, dialog.folderId ?? null);
+          await onCreateDocument(trimmed, dialog.folderId ?? null, { visibility });
           break;
         case "create-folder":
           await onCreateFolder(trimmed, dialog.parentId ?? null);
@@ -338,6 +339,64 @@ export default function SidebarDialogs({
                 />
                 {copy.hint ? <span className="hint">{copy.hint}</span> : null}
               </div>
+            </div>
+          ) : null}
+
+          {dialog.type === "create-document" ? (
+            <div className="dialog-body sidebar-access-body">
+              <fieldset className="sidebar-access-fieldset">
+                <legend>Who can see this?</legend>
+                <label
+                  className={`sidebar-access-option${
+                    visibility === "workspace" ? " is-selected" : ""
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="document-visibility"
+                    value="workspace"
+                    checked={visibility === "workspace"}
+                    onChange={() => {
+                      setVisibility("workspace");
+                      if (error) setError(null);
+                    }}
+                    disabled={busy}
+                  />
+                  <span className="sidebar-access-icon" aria-hidden="true">
+                    <Users size={16} />
+                  </span>
+                  <span className="sidebar-access-copy">
+                    <span className="sidebar-access-title">Everyone in the workspace</span>
+                    <span className="sidebar-access-hint">Anyone can find and open it.</span>
+                  </span>
+                </label>
+                <label
+                  className={`sidebar-access-option${
+                    visibility === "restricted" ? " is-selected" : ""
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="document-visibility"
+                    value="restricted"
+                    checked={visibility === "restricted"}
+                    onChange={() => {
+                      setVisibility("restricted");
+                      if (error) setError(null);
+                    }}
+                    disabled={busy}
+                  />
+                  <span className="sidebar-access-icon" aria-hidden="true">
+                    <Lock size={16} />
+                  </span>
+                  <span className="sidebar-access-copy">
+                    <span className="sidebar-access-title">Only people I choose</span>
+                    <span className="sidebar-access-hint">
+                      Invite specific people from the document’s Access menu.
+                    </span>
+                  </span>
+                </label>
+              </fieldset>
             </div>
           ) : null}
 

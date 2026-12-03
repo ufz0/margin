@@ -224,6 +224,7 @@ function FolderNode({
       <div
         className={`tree-row tree-folder${menuOpenKey === menuKey ? " is-menu-open" : ""}`}
         style={{ "--tree-indent": `${indent}px` }}
+        data-create-folder-id={id}
       >
         <button
           type="button"
@@ -308,6 +309,7 @@ function DocumentRow({
           menuOpenKey === menuKey ? " is-menu-open" : ""
         }`}
         style={{ "--tree-indent": `${indent}px` }}
+        data-create-folder-id={document.folderId == null ? "" : String(document.folderId)}
       >
         <button
           type="button"

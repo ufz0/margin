@@ -40,12 +40,21 @@ const SCHEMA = `
     title TEXT NOT NULL,
     folder_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
     created_by TEXT NOT NULL REFERENCES users(id),
+    visibility TEXT NOT NULL DEFAULT 'workspace',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
 
   CREATE INDEX IF NOT EXISTS idx_documents_folder ON documents(folder_id);
   CREATE INDEX IF NOT EXISTS idx_documents_updated ON documents(updated_at);
+
+  CREATE TABLE IF NOT EXISTS document_access (
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (document_id, user_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_document_access_user ON document_access(user_id);
 
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -70,6 +79,13 @@ export function getDb() {
   const userColumns = db.prepare("PRAGMA table_info(users)").all();
   if (!userColumns.some((column) => column.name === "is_admin")) {
     db.exec("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0");
+  }
+
+  const documentColumns = db.prepare("PRAGMA table_info(documents)").all();
+  if (!documentColumns.some((column) => column.name === "visibility")) {
+    db.exec(
+      "ALTER TABLE documents ADD COLUMN visibility TEXT NOT NULL DEFAULT 'workspace'",
+    );
   }
 
   // Self-signup is on until an administrator turns it off.
@@ -128,12 +144,17 @@ export function toFolder(row) {
 
 export function toDocument(row) {
   if (!row) return null;
-  return {
+  const document = {
     id: row.id,
     title: row.title,
     folderId: row.folder_id ?? null,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    visibility: row.visibility === "restricted" ? "restricted" : "workspace",
   };
+  if (row.can_manage !== undefined && row.can_manage !== null) {
+    document.canManage = Boolean(row.can_manage);
+  }
+  return document;
 }

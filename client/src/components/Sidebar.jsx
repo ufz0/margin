@@ -80,6 +80,7 @@ export default function Sidebar({
   const [expandedFolders, setExpandedFolders] = useState(loadExpandedFolders);
   const [dialog, setDialog] = useState(null);
   const [rowMenu, setRowMenu] = useState(null);
+  const [contextMenu, setContextMenu] = useState(null);
   const [accountMenuAnchor, setAccountMenuAnchor] = useState(null);
 
   const autoExpandedRef = useRef(null);
@@ -144,6 +145,7 @@ export default function Sidebar({
   useEffect(() => {
     if (!open) {
       setRowMenu(null);
+      setContextMenu(null);
       setAccountMenuAnchor(null);
     }
   }, [open]);
@@ -153,7 +155,7 @@ export default function Sidebar({
     if (!open) return undefined;
     const handleKeyDown = (event) => {
       if (event.key !== "Escape") return;
-      if (dialog || rowMenu || accountMenuAnchor) return;
+      if (dialog || rowMenu || contextMenu || accountMenuAnchor) return;
       if (window.matchMedia(MOBILE_QUERY).matches) {
         event.preventDefault();
         onClose?.();
@@ -161,7 +163,7 @@ export default function Sidebar({
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose, dialog, rowMenu, accountMenuAnchor]);
+  }, [open, onClose, dialog, rowMenu, contextMenu, accountMenuAnchor]);
 
   // On phones the sidebar is a modal drawer: move focus into it, keep the page
   // behind it inert, and return focus to the trigger when it closes.
@@ -216,7 +218,7 @@ export default function Sidebar({
     const handleTab = (event) => {
       if (event.key !== "Tab") return;
       if (!window.matchMedia(MOBILE_QUERY).matches) return;
-      if (dialog || rowMenu || accountMenuAnchor) return;
+      if (dialog || rowMenu || contextMenu || accountMenuAnchor) return;
       const root = sidebarRef.current;
       if (!root) return;
 
@@ -245,7 +247,7 @@ export default function Sidebar({
 
     document.addEventListener("keydown", handleTab, true);
     return () => document.removeEventListener("keydown", handleTab, true);
-  }, [open, dialog, rowMenu, accountMenuAnchor]);
+  }, [open, dialog, rowMenu, contextMenu, accountMenuAnchor]);
 
   const expandFolders = useCallback((ids) => {
     if (!ids || ids.length === 0) return;
@@ -282,6 +284,7 @@ export default function Sidebar({
         : null);
     dialogTriggerRef.current = activeElement;
     setRowMenu(null);
+    setContextMenu(null);
     setAccountMenuAnchor(null);
     setDialog(next);
   }, []);
@@ -296,8 +299,8 @@ export default function Sidebar({
   }, []);
 
   const handleCreateDocument = useCallback(
-    async (title, folderId) => {
-      const document = await onCreateDocument(title, folderId ?? null);
+    async (title, folderId, options) => {
+      const document = await onCreateDocument(title, folderId ?? null, options);
       if (folderId != null) {
         expandFolders(getAncestorFolderIds(folderId, treeData.parentById));
       }
@@ -351,13 +354,79 @@ export default function Sidebar({
 
   const closeRowMenu = useCallback(() => setRowMenu(null), []);
 
+  const handleContextMenu = useCallback(
+    (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+
+      const row =
+        event.target instanceof Element
+          ? event.target.closest("[data-create-folder-id]")
+          : null;
+      const folderId = row?.getAttribute("data-create-folder-id") || null;
+      const folder = folderId ? treeData.foldersById.get(folderId) : null;
+      const trigger = row ?? sidebarRef.current;
+
+      setRowMenu(null);
+      setAccountMenuAnchor(null);
+      setContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        folderId: folder ? String(folder.id) : null,
+        folderName: folder ? folderDisplayName(folder) : null,
+        trigger,
+      });
+    },
+    [treeData.foldersById],
+  );
+
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+  const contextMenuItems = useMemo(() => {
+    if (!contextMenu) return [];
+    const folderId = contextMenu.folderId;
+    const folderName = contextMenu.folderName;
+    const suffix = folderId ? " here" : "";
+
+    return [
+      {
+        key: "context-new-document",
+        label: `New document${suffix}`,
+        icon: FilePlus,
+        onSelect: () =>
+          openDialog(
+            {
+              type: "create-document",
+              folderId,
+              folderName,
+            },
+            contextMenu.trigger,
+          ),
+      },
+      {
+        key: "context-new-folder",
+        label: `New folder${suffix}`,
+        icon: FolderPlus,
+        onSelect: () =>
+          openDialog(
+            {
+              type: "create-folder",
+              parentId: folderId,
+              folderName,
+            },
+            contextMenu.trigger,
+          ),
+      },
+    ];
+  }, [contextMenu, openDialog]);
+
   const rowMenuItems = useMemo(() => {
     if (!rowMenu) return [];
     const { kind, item } = rowMenu;
 
     if (kind === "document") {
       const title = documentDisplayTitle(item);
-      return [
+      const items = [
         {
           key: "rename",
           label: "Rename",
@@ -387,19 +456,24 @@ export default function Sidebar({
               rowMenu.trigger,
             ),
         },
-        { key: "delete-separator", separator: true },
-        {
-          key: "delete",
-          label: "Delete",
-          icon: Trash,
-          danger: true,
-          onSelect: () =>
-            openDialog(
-              { type: "delete-document", id: item.id, name: title },
-              rowMenu.trigger,
-            ),
-        },
       ];
+      if (item.canManage !== false) {
+        items.push(
+          { key: "delete-separator", separator: true },
+          {
+            key: "delete",
+            label: "Delete",
+            icon: Trash,
+            danger: true,
+            onSelect: () =>
+              openDialog(
+                { type: "delete-document", id: item.id, name: title },
+                rowMenu.trigger,
+              ),
+          },
+        );
+      }
+      return items;
     }
 
     const name = folderDisplayName(item);
@@ -542,6 +616,7 @@ export default function Sidebar({
         data-open={open ? "true" : "false"}
         inert={!open}
         aria-label="Workspace"
+        onContextMenu={handleContextMenu}
       >
         <header className="sidebar-header">
           <div className="sidebar-brand">
@@ -693,6 +768,16 @@ export default function Sidebar({
           label={rowMenuLabel}
           items={rowMenuItems}
           onClose={closeRowMenu}
+        />
+      ) : null}
+
+      {contextMenu ? (
+        <SidebarMenu
+          key={`context:${contextMenu.x}:${contextMenu.y}`}
+          anchorPoint={contextMenu}
+          label="Create"
+          items={contextMenuItems}
+          onClose={closeContextMenu}
         />
       ) : null}
 

@@ -18,12 +18,14 @@ import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import { tags } from "@lezer/highlight";
-import { Folder, PanelLeft, Users } from "../components/Icons.jsx";
+import { Folder, Download, Lock, PanelLeft, Users } from "../components/Icons.jsx";
+import { downloadMarkdown } from "../lib/download.js";
 import { useCollaboration } from "./useCollaboration.js";
 import { liveMarkdown } from "./livePreview.js";
 import { clickableLinks } from "./clickableLinks.js";
 import { applyLink, selectionFormats, toggleInlineFormat } from "./formatting.js";
 import SelectionToolbar from "./SelectionToolbar.jsx";
+import AccessDialog from "./AccessDialog.jsx";
 import "./editor.css";
 
 const markdownHighlightStyle = HighlightStyle.define([
@@ -227,6 +229,7 @@ export default function EditorPane({
   folderName,
   user,
   onRenameDocument,
+  onAccessChanged,
   onToggleSidebar,
   sidebarOpen,
   theme,
@@ -242,6 +245,7 @@ export default function EditorPane({
   const [titleState, setTitleState] = useState("idle");
   const [titleError, setTitleError] = useState("");
   const [initialLoadDone, setInitialLoadDone] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
 
   const hostRef = useRef(null);
   const viewRef = useRef(null);
@@ -654,6 +658,37 @@ export default function EditorPane({
         </div>
 
         <div className="editor-topbar-right">
+          <div className="editor-doc-actions">
+            {doc.canManage ? (
+              <button
+                type="button"
+                className="editor-action"
+                onClick={() => setAccessOpen(true)}
+                title="Manage who can see this document"
+                aria-haspopup="dialog"
+              >
+                {doc.visibility === "restricted" ? (
+                  <Lock size={15} aria-hidden="true" />
+                ) : (
+                  <Users size={15} aria-hidden="true" />
+                )}
+                <span className="editor-action-label">Access</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="editor-action"
+              onClick={() => downloadMarkdown(title, text)}
+              aria-label="Download Markdown"
+              title="Download Markdown"
+            >
+              <Download size={15} aria-hidden="true" />
+              <span className="editor-action-label" aria-hidden="true">
+                Download
+              </span>
+            </button>
+          </div>
+
           <div className="presence">
             <div className="avatar-stack collab-stack">
               {visiblePeople.map((person) => {
@@ -755,6 +790,14 @@ export default function EditorPane({
           <span className="badge editor-footer-badge">Markdown</span>
         </div>
       </footer>
+
+      {accessOpen ? (
+        <AccessDialog
+          document={doc}
+          onClose={() => setAccessOpen(false)}
+          onSaved={onAccessChanged}
+        />
+      ) : null}
     </section>
   );
 }

@@ -41,27 +41,39 @@ function fallbackRect() {
   return { left: VIEWPORT_MARGIN, right: VIEWPORT_MARGIN, top: VIEWPORT_MARGIN, bottom: VIEWPORT_MARGIN };
 }
 
+function pointRect(point) {
+  const x = Number(point?.x) || VIEWPORT_MARGIN;
+  const y = Number(point?.y) || VIEWPORT_MARGIN;
+  return { left: x, right: x, top: y, bottom: y };
+}
+
 /**
- * A portal menu positioned from an anchor element. Shared `.menu` primitives
- * keep the visual language consistent with the rest of the app.
+ * A portal menu positioned from an anchor element or a pointer position.
+ * Shared `.menu` primitives keep the visual language consistent with the rest
+ * of the app.
  */
-export default function SidebarMenu({ anchorEl, label, items, onClose }) {
+export default function SidebarMenu({ anchorEl, anchorPoint, label, items, onClose }) {
   const menuRef = useRef(null);
   const [position, setPosition] = useState(() => {
-    const rect = anchorEl?.getBoundingClientRect?.() ?? fallbackRect();
+    const rect = anchorPoint
+      ? pointRect(anchorPoint)
+      : anchorEl?.getBoundingClientRect?.() ?? fallbackRect();
     return placeMenu(rect, MENU_WIDTH, estimateMenuHeight(items));
   });
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
-    if (!menu || !anchorEl) return;
-    const anchorRect = anchorEl.getBoundingClientRect();
+    if (!menu) return;
+    const anchorRect = anchorPoint
+      ? pointRect(anchorPoint)
+      : anchorEl?.getBoundingClientRect();
+    if (!anchorRect) return;
     const menuRect = menu.getBoundingClientRect();
     const next = placeMenu(anchorRect, menuRect.width, menuRect.height);
     setPosition((current) =>
       current.top === next.top && current.left === next.left ? current : next,
     );
-  }, [anchorEl, items.length]);
+  }, [anchorEl, anchorPoint, items.length]);
 
   useLayoutEffect(() => {
     const first = menuRef.current?.querySelector('[role="menuitem"]');

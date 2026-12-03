@@ -315,3 +315,25 @@ export const Link = (p) => (
     <path d="M14 10.5a5 5 0 0 0-7.1-.4l-2 2a5 5 0 0 0 7.1 7.1l1.1-1.1" />
   </Svg>
 );
+
+export const Download = (p) => (
+  <Svg {...p}>
+    <path d="M12 3v12M7.5 10.5 12 15l4.5-4.5" />
+    <path d="M5 20h14" />
+  </Svg>
+);
+
+export const Globe = (p) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M3.5 9h17M3.5 15h17M12 3c2.3 2.4 3.5 5.4 3.5 9s-1.2 6.6-3.5 9c-2.3-2.4-3.5-5.4-3.5-9S9.7 5.4 12 3z" />
+  </Svg>
+);
+
+export const Lock = (p) => (
+  <Svg {...p}>
+    <rect x="5" y="10" width="14" height="10" rx="2.2" />
+    <path d="M8.3 10V7.5a3.7 3.7 0 0 1 7.4 0V10" />
+    <path d="M12 14v2.5" />
+  </Svg>
+);

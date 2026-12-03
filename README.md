@@ -9,9 +9,13 @@ show exactly who is writing where.
 
 - **Accounts** — register or sign in with a username and password. Sessions are httpOnly cookies.
 - **Workspace admin** — the first account becomes the administrator. Admins can turn self-signup on or off and create accounts for other people.
-- **Shared workspace** — every member sees the same folders and documents.
+- **Shared workspace** — everyone sees the same folders; each document can be open to the whole
+  workspace or limited to specific people.
 - **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
-  nesting with cycle protection.
+  nesting with cycle protection. Right-click the sidebar to create items in place.
+- **Document access** — choose “everyone” or “only people I choose” when creating a document, then
+  manage invitations from the access control in the top right.
+- **Markdown download** — save the current document as a `.md` file from the top bar.
 - **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
   server-side and survive reconnects.
 - **Live presence** — teammate avatars, usernames, colored selections, and a named caret at every
@@ -128,7 +132,8 @@ document metadata.
 
 ## Notes
 
-- The workspace is intentionally shared by all accounts; there is no per-document sharing UI yet.
+- The workspace is shared, but documents default to workspace-wide access and can be restricted to
+  selected people. The owner and workspace administrators can manage access.
 - There are no default accounts. The first person to register becomes the workspace admin.
 - Admins can turn self-signup off from **Admin settings** and create accounts there instead.
 - Passwords are hashed with scrypt and a per-user salt. Sessions expire after 30 days.

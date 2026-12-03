@@ -804,6 +804,139 @@ test("folders nest, reject cycles, and cascade delete documents and Yjs state", 
   );
 });
 
+test("document access controls trees, reads, mutations, and live collaboration", async () => {
+  const { client: ownerClient, user: owner } = await registerUser(createClient(), "access-owner");
+  const { client: guestClient, user: guest } = await registerUser(createClient(), "access-guest");
+
+  const created = await ownerClient.request("/api/documents", {
+    method: "POST",
+    body: { title: "Restricted notes", visibility: "restricted" },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const document = created.body.document;
+  assert.equal(document.visibility, "restricted");
+  assert.equal(document.canManage, true);
+
+  const ownerTree = await ownerClient.request("/api/tree");
+  assert.ok(ownerTree.body.documents.some((item) => item.id === document.id));
+
+  const hiddenTree = await guestClient.request("/api/tree");
+  assert.equal(hiddenTree.body.documents.some((item) => item.id === document.id), false);
+  assert.equal((await guestClient.request(`/api/documents/${document.id}`)).status, 404);
+
+  const blockedSocket = new WebSocket(`${wsBaseUrl}/collab/${document.id}`, {
+    headers: { Cookie: guestClient.jar.header() },
+  });
+  const blockedClose = await waitForSocketClose(blockedSocket);
+  assert.equal(blockedClose.code, 4404);
+
+  const initialAccess = await ownerClient.request(`/api/documents/${document.id}/access`);
+  assert.equal(initialAccess.status, 200);
+  assert.equal(initialAccess.body.access.visibility, "restricted");
+  assert.equal(initialAccess.body.access.ownerId, owner.id);
+  assert.equal(initialAccess.body.access.canManage, true);
+  assert.deepEqual(initialAccess.body.access.userIds, []);
+  assert.ok(initialAccess.body.access.users.some((item) => item.id === guest.id));
+  for (const listed of initialAccess.body.access.users) assertUserShape(listed);
+
+  const granted = await ownerClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [guest.id] },
+  });
+  assert.equal(granted.status, 200, JSON.stringify(granted.body));
+  assert.deepEqual(granted.body.access.userIds, [guest.id]);
+
+  const sharedTree = await guestClient.request("/api/tree");
+  assert.ok(sharedTree.body.documents.some((item) => item.id === document.id));
+
+  const fetched = await guestClient.request(`/api/documents/${document.id}`);
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.body.document.canManage, false);
+
+  const manage = await guestClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "workspace", userIds: [] },
+  });
+  assert.equal(manage.status, 403);
+
+  assert.equal(
+    (await guestClient.request(`/api/documents/${document.id}`, { method: "DELETE" })).status,
+    403,
+  );
+
+  let guestCollab = null;
+  try {
+    guestCollab = await new CollabClient(document.id, guestClient.jar.header()).connect();
+    assert.equal(guestCollab.content, "# Restricted notes\n\n");
+
+    const revoked = await ownerClient.request(`/api/documents/${document.id}/access`, {
+      method: "PATCH",
+      body: { visibility: "restricted", userIds: [] },
+    });
+    assert.equal(revoked.status, 200);
+
+    const revokedClose = await withTimeout(
+      guestCollab.closed,
+      5000,
+      "collaboration close after access removal",
+    );
+    assert.equal(revokedClose.code, 4403);
+    await guestCollab.close();
+    guestCollab = null;
+
+    assert.equal((await guestClient.request(`/api/documents/${document.id}`)).status, 404);
+    assert.equal(
+      (await guestClient.request("/api/tree")).body.documents.some(
+        (item) => item.id === document.id,
+      ),
+      false,
+    );
+  } finally {
+    if (guestCollab) await guestCollab.close();
+  }
+
+  const opened = await ownerClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "workspace", userIds: [] },
+  });
+  assert.equal(opened.status, 200);
+  assert.ok(
+    (await guestClient.request("/api/tree")).body.documents.some(
+      (item) => item.id === document.id,
+    ),
+  );
+  assert.equal((await guestClient.request(`/api/documents/${document.id}`)).status, 200);
+});
+
+test("folders containing documents owned by someone else are protected from deletion", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "folder-owner");
+  const { client: memberClient } = await registerUser(createClient(), "folder-member");
+
+  const folder = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Shared folder", parentId: null },
+    })
+  ).body.folder;
+  const document = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Owner document", folderId: folder.id },
+    })
+  ).body.document;
+
+  const denied = await memberClient.request(`/api/folders/${folder.id}`, {
+    method: "DELETE",
+  });
+  assert.equal(denied.status, 403);
+  assert.equal((await ownerClient.request(`/api/tree`)).body.documents.some((item) => item.id === document.id), true);
+
+  assert.equal(
+    (await ownerClient.request(`/api/folders/${folder.id}`, { method: "DELETE" })).status,
+    204,
+  );
+});
+
 test("workspace endpoints require a session and unknown API routes are JSON 404s", async () => {
   const client = createClient();
 

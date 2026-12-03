@@ -124,8 +124,8 @@ export default function App() {
   }, [treeLoading, tree.documents, activeId]);
 
   const handleCreateDocument = useCallback(
-    async (title, folderId = null) => {
-      const document = await workspace.createDocument(title, folderId);
+    async (title, folderId = null, options = {}) => {
+      const document = await workspace.createDocument(title, folderId, options);
       setAdminOpen(false);
       openDocument(document.id);
       return document;
@@ -242,6 +242,7 @@ export default function App() {
             folderName={activeFolderName}
             user={user}
             onRenameDocument={(title) => workspace.renameDocument(activeDocument.id, title)}
+            onAccessChanged={workspace.refresh}
             onToggleSidebar={() => setSidebarOpen((open) => !open)}
             sidebarOpen={sidebarOpen}
             theme={theme}

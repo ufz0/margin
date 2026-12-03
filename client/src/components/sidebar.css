@@ -485,6 +485,92 @@
   white-space: nowrap;
 }
 
+/* ---------- Create-document access ---------- */
+
+.sidebar-access-body {
+  margin-top: 16px;
+}
+
+.sidebar-access-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sidebar-access-fieldset legend {
+  margin-bottom: 7px;
+  padding: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.sidebar-access-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 4px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.sidebar-access-option:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.sidebar-access-option.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.sidebar-access-option input {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.sidebar-access-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: -1px;
+  color: var(--text-muted);
+}
+
+.sidebar-access-option.is-selected .sidebar-access-icon {
+  color: var(--accent);
+}
+
+.sidebar-access-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sidebar-access-title {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.sidebar-access-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .sidebar-form-error {
   align-items: flex-start;
   margin-top: 16px;

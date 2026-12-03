@@ -78,10 +78,14 @@ export function useWorkspace(enabled) {
   }, [enabled]);
 
   const createDocument = useCallback(
-    async (title, folderId = null) => {
+    async (title, folderId = null, options = {}) => {
       const data = await api("/documents", {
         method: "POST",
-        body: { title, folderId },
+        body: {
+          title,
+          folderId,
+          ...(options.visibility ? { visibility: options.visibility } : {}),
+        },
       });
       await refresh();
       return data.document;
