@@ -50,7 +50,8 @@ if command -v curl >/dev/null 2>&1; then
 
   READY=0
   for _ in $(seq 1 60); do
-    if curl -fsS "http://127.0.0.1:${HOST_PORT}/api/health" >/dev/null 2>&1; then
+    if curl -fsS "http://127.0.0.1:${HOST_PORT}/api/health" >/dev/null 2>&1 &&
+      curl -fsS "http://127.0.0.1:${HOST_PORT}/" 2>/dev/null | grep -q 'id="root"'; then
       READY=1
       break
     fi
@@ -58,12 +59,12 @@ if command -v curl >/dev/null 2>&1; then
   done
 
   if [[ "$READY" -ne 1 ]]; then
-    echo "Margin did not become healthy. Recent logs:" >&2
+    echo "Margin did not become healthy with the web client. Recent logs:" >&2
     "${COMPOSE[@]}" logs --tail=80 "$SERVICE" >&2 || true
     exit 1
   fi
 
-  echo "Margin is running at http://localhost:${HOST_PORT}"
+  echo "Margin web client and API are running at http://localhost:${HOST_PORT}"
 else
   echo "Margin is starting. Health check skipped because curl is not installed."
 fi

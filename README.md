@@ -55,8 +55,9 @@ table view is at [`docs/screenshot-table.png`](docs/screenshot-table.png).
 
 ## Docker
 
-The included Compose setup runs the production image on port 3005 and keeps the SQLite database
-and Yjs document state in the named `margin-data` volume.
+The included Compose setup runs the production image on port 3005. The Express server serves both
+the API/WebSocket server and the built frontend from the same container, and keeps the SQLite
+database and Yjs document state in the named `margin-data` volume.
 
 ```bash
 ./setup.sh
@@ -64,7 +65,8 @@ and Yjs document state in the named `margin-data` volume.
 
 `setup.sh` always rebuilds the image with `docker compose build --no-cache`. If the service is
 already running, it recreates the container from that fresh image; otherwise it starts it. It waits
-for `/api/health` before returning and prints the service status.
+until both `/api/health` and the frontend HTML are reachable before returning, then prints the
+service status.
 
 To use a different host port, set `MARGIN_PORT` in `.env` (for example `MARGIN_PORT=8080`).
 `COOKIE_SECURE=true` should be set when running behind HTTPS.

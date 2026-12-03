@@ -6,7 +6,7 @@ import express from "express";
 import { adminRouter } from "./admin.js";
 import { attachUser, authRouter } from "./auth.js";
 import { attachCollab, closeCollab } from "./collab.js";
-import { DATA_DIR, DIST_DIR, HOST, IS_PRODUCTION, PORT } from "./config.js";
+import { DATA_DIR, DIST_DIR, HOST, PORT } from "./config.js";
 import { closeDb, getDb } from "./db.js";
 import { HttpError } from "./errors.js";
 import { workspaceRouter } from "./workspace.js";
@@ -34,21 +34,22 @@ app.use("/api", (_req, res) => {
   res.status(404).json({ error: "Not found" });
 });
 
-if (IS_PRODUCTION) {
-  const indexHtml = path.join(DIST_DIR, "index.html");
+// Serve the built client whenever it is present. This also keeps a plain
+// `docker run` working even if NODE_ENV was not set to production.
+const indexHtml = path.join(DIST_DIR, "index.html");
+const hasWebClient = fs.existsSync(indexHtml);
+if (hasWebClient) {
   app.use(express.static(DIST_DIR, { index: false }));
 
-  if (fs.existsSync(indexHtml)) {
-    app.use((req, res, next) => {
-      if (req.method !== "GET" && req.method !== "HEAD") return next();
-      if (req.path === "/api" || req.path.startsWith("/api/")) return next();
-      if (req.path === "/collab" || req.path.startsWith("/collab/")) return next();
-      if (path.extname(req.path)) return next();
-      res.sendFile(indexHtml, (error) => {
-        if (error) next(error);
-      });
+  app.use((req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") return next();
+    if (req.path === "/api" || req.path.startsWith("/api/")) return next();
+    if (req.path === "/collab" || req.path.startsWith("/collab/")) return next();
+    if (path.extname(req.path)) return next();
+    res.sendFile(indexHtml, (error) => {
+      if (error) next(error);
     });
-  }
+  });
 }
 
 app.use((_req, res) => {
@@ -108,7 +109,12 @@ async function start() {
     server.listen(PORT, HOST);
   });
 
-  console.log(`Margin API listening on http://${HOST}:${PORT}`);
+  console.log(`Margin listening on http://${HOST}:${PORT}`);
+  console.log(
+    hasWebClient
+      ? `Serving web client from ${DIST_DIR}`
+      : "No built web client found (run npm run build or use the Docker image)",
+  );
   console.log(`Data directory: ${DATA_DIR}`);
 }
 

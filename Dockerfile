@@ -12,7 +12,7 @@ COPY client ./client
 COPY public ./public
 COPY server ./server
 
-RUN npm run build
+RUN npm run build && test -f dist/index.html
 
 FROM node:26-bookworm-slim AS runtime
 
@@ -29,7 +29,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY server ./server
 
-RUN mkdir -p /data && chown -R node:node /app /data
+RUN test -f /app/dist/index.html && mkdir -p /data && chown -R node:node /app /data
 
 USER node
 
@@ -37,6 +37,6 @@ EXPOSE 3005
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3005) + '/api/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3005) + '/').then((response) => { const type = response.headers.get('content-type') || ''; process.exit(response.ok && type.includes('text/html') ? 0 : 1); }).catch(() => process.exit(1))"
 
 CMD ["node", "server/index.js"]
