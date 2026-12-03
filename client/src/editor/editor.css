@@ -703,6 +703,25 @@
   white-space: nowrap;
 }
 
+.editor-footer-error {
+  max-width: min(320px, 40vw);
+  overflow: hidden;
+  color: var(--danger);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-spin {
+  animation: editor-spin 900ms linear infinite;
+}
+
+@keyframes editor-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .editor-footer-badge {
   height: 20px;
   padding: 0 8px;

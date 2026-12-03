@@ -56,6 +56,17 @@ const SCHEMA = `
 
   CREATE INDEX IF NOT EXISTS idx_document_access_user ON document_access(user_id);
 
+  CREATE TABLE IF NOT EXISTS document_images (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    extension TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_document_images_document ON document_images(document_id);
+
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

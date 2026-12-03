@@ -18,6 +18,10 @@ const ROOT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PASSWORD = "margin-pass-123";
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z2S8AAAAASUVORK5CYII=",
+  "base64",
+);
 
 let child = null;
 let dataDir = null;
@@ -131,7 +135,7 @@ function createClient() {
 
   return {
     jar,
-    async request(pathname, { method = "GET", body, headers = {} } = {}) {
+    async request(pathname, { method = "GET", body, rawBody, headers = {} } = {}) {
       const requestHeaders = { ...headers };
       const cookie = jar.header();
       const hasCookie = Object.keys(requestHeaders).some(
@@ -140,7 +144,12 @@ function createClient() {
       if (cookie && !hasCookie) requestHeaders.Cookie = cookie;
 
       let payload;
-      if (body !== undefined) {
+      if (rawBody !== undefined) {
+        if (!requestHeaders["Content-Type"]) {
+          requestHeaders["Content-Type"] = "application/octet-stream";
+        }
+        payload = rawBody;
+      } else if (body !== undefined) {
         requestHeaders["Content-Type"] = "application/json";
         payload = JSON.stringify(body);
       }
@@ -935,6 +944,136 @@ test("folders containing documents owned by someone else are protected from dele
     (await ownerClient.request(`/api/folders/${folder.id}`, { method: "DELETE" })).status,
     204,
   );
+});
+
+test("document images upload, enforce access, and are deleted with the document", async () => {
+  const { client: ownerClient, user: owner } = await registerUser(createClient(), "image-owner");
+  const { client: guestClient, user: guest } = await registerUser(createClient(), "image-guest");
+
+  const document = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Image document", visibility: "restricted" },
+    })
+  ).body.document;
+
+  const uploaded = await ownerClient.request(`/api/documents/${document.id}/images`, {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png", "X-File-Name": "tiny.png" },
+  });
+  assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+  const image = uploaded.body.image;
+  assert.match(
+    image.url,
+    new RegExp(`^/api/documents/${document.id}/images/[0-9a-f-]+\\.png$`),
+  );
+  assert.equal(image.contentType, "image/png");
+  assert.equal(image.size, TINY_PNG.length);
+
+  const imageFile = path.join(dataDir, "images", document.id, `${image.id}.png`);
+  await fs.access(imageFile);
+
+  const served = await fetch(`${baseUrl}${image.url}`, {
+    headers: { Cookie: ownerClient.jar.header() },
+  });
+  assert.equal(served.status, 200);
+  assert.match(served.headers.get("content-type"), /^image\/png/);
+  assert.deepEqual(Buffer.from(await served.arrayBuffer()), TINY_PNG);
+
+  const hidden = await fetch(`${baseUrl}${image.url}`, {
+    headers: { Cookie: guestClient.jar.header() },
+  });
+  assert.equal(hidden.status, 404);
+
+  const forbiddenUpload = await guestClient.request(`/api/documents/${document.id}/images`, {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(forbiddenUpload.status, 404);
+
+  const invalid = await ownerClient.request(`/api/documents/${document.id}/images`, {
+    method: "POST",
+    rawBody: Buffer.from("not really an image"),
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(invalid.status, 415);
+
+  const granted = await ownerClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [guest.id] },
+  });
+  assert.equal(granted.status, 200);
+
+  const shared = await fetch(`${baseUrl}${image.url}`, {
+    headers: { Cookie: guestClient.jar.header() },
+  });
+  assert.equal(shared.status, 200);
+
+  assert.equal(
+    (
+      await ownerClient.request(`/api/documents/${document.id}`, { method: "DELETE" })
+    ).status,
+    204,
+  );
+  await assert.rejects(fs.access(imageFile), "deleting a document should remove its images");
+  assert.equal(document.createdBy, owner.id);
+});
+
+test("unreferenced uploaded images are removed after document edits", async () => {
+  const { client } = await registerUser(createClient(), "image-cleanup");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Cleanup document" },
+    })
+  ).body.document;
+
+  const uploaded = await client.request(`/api/documents/${document.id}/images`, {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+  const image = uploaded.body.image;
+  const imageFile = path.join(dataDir, "images", document.id, `${image.id}.png`);
+  const stateFile = documentStatePath(document.id);
+  const cookie = client.jar.header();
+
+  let collab = null;
+  try {
+    collab = await new CollabClient(document.id, cookie).connect();
+    const text = collab.doc.getText("content");
+    collab.doc.transact(() => {
+      text.insert(text.length, `![tiny](${image.url})\n`);
+    });
+    await waitFor(
+      async () => (await readSavedContent(stateFile)).includes(image.url),
+      { label: "image reference save" },
+    );
+
+    collab.doc.transact(() => {
+      text.delete(0, text.length);
+    });
+    await waitFor(
+      async () => !(await readSavedContent(stateFile)).includes(image.url),
+      { label: "image reference removal save" },
+    );
+
+    await waitFor(
+      async () => {
+        const response = await fetch(`${baseUrl}${image.url}`, {
+          headers: { Cookie: cookie },
+        });
+        return response.status === 404;
+      },
+      { timeout: 12_000, interval: 150, label: "unreferenced image cleanup" },
+    );
+    await assert.rejects(fs.access(imageFile));
+  } finally {
+    if (collab) await collab.close();
+  }
 });
 
 test("workspace endpoints require a session and unknown API routes are JSON 404s", async () => {

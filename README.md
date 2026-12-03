@@ -16,6 +16,8 @@ show exactly who is writing where.
 - **Document access** — choose “everyone” or “only people I choose” when creating a document, then
   manage invitations from the access control in the top right.
 - **Markdown download** — save the current document as a `.md` file from the top bar.
+- **Images** — drop or paste an image to upload it with the document, or insert a remote image
+  URL. Uploaded images are cleaned up when their Markdown reference is removed.
 - **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
   server-side and survive reconnects.
 - **Live presence** — teammate avatars, usernames, colored selections, and a named caret at every
@@ -137,4 +139,6 @@ document metadata.
 - There are no default accounts. The first person to register becomes the workspace admin.
 - Admins can turn self-signup off from **Admin settings** and create accounts there instead.
 - Passwords are hashed with scrypt and a per-user salt. Sessions expire after 30 days.
+- Uploaded images (PNG, JPEG, GIF and WebP, up to 10 MB) are stored in the data directory under
+  `images/`; remote image URLs are never downloaded or stored by the server.
 - Markdown renders inside the editor itself. Raw HTML is shown as text, never executed.

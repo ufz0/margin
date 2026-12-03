@@ -337,3 +337,11 @@ export const Lock = (p) => (
     <path d="M12 14v2.5" />
   </Svg>
 );
+
+export const Image = (p) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <circle cx="8.6" cy="9.4" r="1.4" />
+    <path d="m21 15-4.6-4.6L5.2 20" />
+  </Svg>
+);

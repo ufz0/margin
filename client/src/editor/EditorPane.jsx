@@ -18,14 +18,16 @@ import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import { tags } from "@lezer/highlight";
-import { Folder, Download, Lock, PanelLeft, Users } from "../components/Icons.jsx";
+import { Folder, Download, Image as ImageIcon, Loader, Lock, PanelLeft, Users } from "../components/Icons.jsx";
 import { downloadMarkdown } from "../lib/download.js";
 import { useCollaboration } from "./useCollaboration.js";
 import { liveMarkdown } from "./livePreview.js";
 import { clickableLinks } from "./clickableLinks.js";
 import { applyLink, selectionFormats, toggleInlineFormat } from "./formatting.js";
+import { imageUploads, insertImageMarkdown } from "./imageSupport.js";
 import SelectionToolbar from "./SelectionToolbar.jsx";
 import AccessDialog from "./AccessDialog.jsx";
+import ImageDialog from "./ImageDialog.jsx";
 import "./editor.css";
 
 const markdownHighlightStyle = HighlightStyle.define([
@@ -246,6 +248,9 @@ export default function EditorPane({
   const [titleError, setTitleError] = useState("");
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
+  const [imageDialogOpen, setImageDialogOpen] = useState(false);
+  const [uploadingImages, setUploadingImages] = useState(0);
+  const [imageError, setImageError] = useState("");
 
   const hostRef = useRef(null);
   const viewRef = useRef(null);
@@ -424,6 +429,26 @@ export default function EditorPane({
     view.focus();
   }, []);
 
+  const handleImageUploadChange = useCallback((count) => {
+    setUploadingImages(count);
+  }, []);
+
+  const handleImageError = useCallback((message) => {
+    setImageError(String(message || "Couldn't upload that image."));
+  }, []);
+
+  const handleInsertImageUrl = useCallback(({ url, alt }) => {
+    const view = viewRef.current;
+    if (!view) return;
+    insertImageMarkdown(view, { url, alt });
+  }, []);
+
+  useEffect(() => {
+    if (!imageError) return undefined;
+    const timer = window.setTimeout(() => setImageError(""), 8000);
+    return () => window.clearTimeout(timer);
+  }, [imageError]);
+
   useEffect(() => {
     if (!ytext || !provider || !hostRef.current) return undefined;
 
@@ -451,6 +476,11 @@ export default function EditorPane({
         markdown({ base: markdownLanguage, codeLanguages: languages }),
         liveMarkdown(),
         clickableLinks(),
+        imageUploads({
+          documentId: doc.id,
+          onUploadChange: handleImageUploadChange,
+          onError: handleImageError,
+        }),
         EditorView.updateListener.of((update) => {
           if (update.selectionSet || update.docChanged) scheduleSelectionToolbar();
         }),
@@ -472,7 +502,14 @@ export default function EditorPane({
       view.destroy();
       if (viewRef.current === view) viewRef.current = null;
     };
-  }, [ytext, provider, scheduleSelectionToolbar]);
+  }, [
+    ytext,
+    provider,
+    scheduleSelectionToolbar,
+    doc.id,
+    handleImageUploadChange,
+    handleImageError,
+  ]);
 
   // Once the collaborative content arrives, start with the caret at the end
   // instead of revealing the first heading's markers on open.
@@ -659,11 +696,24 @@ export default function EditorPane({
 
         <div className="editor-topbar-right">
           <div className="editor-doc-actions">
+            <button
+              type="button"
+              className="editor-action"
+              onClick={() => setImageDialogOpen(true)}
+              aria-label="Insert image"
+              title="Insert image from URL"
+            >
+              <ImageIcon size={15} aria-hidden="true" />
+              <span className="editor-action-label" aria-hidden="true">
+                Image
+              </span>
+            </button>
             {doc.canManage ? (
               <button
                 type="button"
                 className="editor-action"
                 onClick={() => setAccessOpen(true)}
+                aria-label="Access"
                 title="Manage who can see this document"
                 aria-haspopup="dialog"
               >
@@ -781,6 +831,17 @@ export default function EditorPane({
           </span>
         </div>
         <div className="editor-footer-meta">
+          {uploadingImages > 0 ? (
+            <span className="editor-footer-hint" role="status">
+              <Loader size={13} className="editor-spin" aria-hidden="true" />
+              Uploading {uploadingImages === 1 ? "image" : `${uploadingImages} images`}…
+            </span>
+          ) : null}
+          {imageError ? (
+            <span className="editor-footer-error" role="alert" title={imageError}>
+              {imageError}
+            </span>
+          ) : null}
           {otherCount > 0 ? (
             <span className="editor-footer-hint">
               <Users size={13} />
@@ -796,6 +857,13 @@ export default function EditorPane({
           document={doc}
           onClose={() => setAccessOpen(false)}
           onSaved={onAccessChanged}
+        />
+      ) : null}
+
+      {imageDialogOpen ? (
+        <ImageDialog
+          onClose={() => setImageDialogOpen(false)}
+          onInsert={handleInsertImageUrl}
         />
       ) : null}
     </section>

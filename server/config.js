@@ -17,6 +17,7 @@ if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
 
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT_DIR, ".data"));
 export const DOCS_DIR = path.join(DATA_DIR, "docs");
+export const IMAGES_DIR = path.join(DATA_DIR, "images");
 export const DB_PATH = path.join(DATA_DIR, "margin.db");
 export const DIST_DIR = path.join(ROOT_DIR, "dist");
 
@@ -30,4 +31,5 @@ export const COOKIE_SECURE = process.env.COOKIE_SECURE === "true";
 export function ensureDataDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.mkdirSync(DOCS_DIR, { recursive: true });
+  fs.mkdirSync(IMAGES_DIR, { recursive: true });
 }

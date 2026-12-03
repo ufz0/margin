@@ -7,6 +7,7 @@ import * as encoding from "lib0/encoding";
 import { canAccessDocument } from "./access.js";
 import { authenticateUpgrade } from "./auth.js";
 import { getDb } from "./db.js";
+import { cleanupDocumentImages } from "./images.js";
 import {
   deleteDocumentStateFile,
   readDocumentState,
@@ -124,7 +125,14 @@ function queueSave(room) {
   const state = Y.encodeStateAsUpdate(room.doc);
   room.saveChain = room.saveChain
     .catch(() => {})
-    .then(() => writeDocumentState(room.id, state))
+    .then(async () => {
+      await writeDocumentState(room.id, state);
+      await cleanupDocumentImages(room.id, room.doc.getText("content").toString()).catch(
+        (error) => {
+          console.error(`[collab] Could not clean up images for ${room.id}: ${error.message}`);
+        },
+      );
+    })
     .catch((error) => {
       console.error(`[collab] Could not save ${room.id}: ${error.message}`);
     });

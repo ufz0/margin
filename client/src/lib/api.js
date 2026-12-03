@@ -45,3 +45,36 @@ export async function api(path, { method = "GET", body, signal } = {}) {
 
   return data;
 }
+
+/** Uploads one image for a document and returns its server metadata. */
+export async function uploadDocumentImage(documentId, file) {
+  let response;
+  try {
+    response = await fetch(`${BASE}/documents/${documentId}/images`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": file.type || "application/octet-stream",
+      },
+      body: file,
+    });
+  } catch {
+    throw new ApiError("Can't reach the server. Check your connection and try again.", 0);
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      window.dispatchEvent(new Event("margin:unauthorized"));
+    }
+    throw new ApiError(data?.error || "Couldn't upload that image.", response.status);
+  }
+
+  return data;
+}

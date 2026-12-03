@@ -1,0 +1,34 @@
+.image-dialog {
+  width: min(460px, 100%);
+}
+
+.image-dialog-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.image-dialog-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 16px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.image-dialog-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.image-dialog-error {
+  align-items: flex-start;
+  margin-top: 14px;
+}
+
+.image-dialog-error svg {
+  flex: none;
+  margin-top: 1px;
+}

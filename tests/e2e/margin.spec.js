@@ -16,6 +16,45 @@ import {
   waitForEditorText,
 } from "./helpers.js";
 
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z2S8AAAAASUVORK5CYII=";
+
+async function dispatchImageFile(page, kind) {
+  return page.evaluate(
+    ({ base64, eventKind }) => {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File([bytes], `${eventKind}.png`, { type: "image/png" }),
+      );
+      const target = document.querySelector(".editor-host .cm-content");
+      if (!target) return false;
+
+      const event =
+        eventKind === "paste"
+          ? new ClipboardEvent("paste", {
+              clipboardData: transfer,
+              bubbles: true,
+              cancelable: true,
+            })
+          : new DragEvent("drop", {
+              dataTransfer: transfer,
+              bubbles: true,
+              cancelable: true,
+              clientX: 0,
+              clientY: 0,
+            });
+      return target.dispatchEvent(event);
+    },
+    { base64: TINY_PNG_BASE64, eventKind: kind },
+  );
+}
+
 test.describe("accounts", () => {
   test("registers, persists the session, signs out and back in, and rejects a bad password", async ({
     page,
@@ -425,6 +464,82 @@ test.describe("selection formatting", () => {
     await expect(toolbar.getByLabel("Link URL")).toHaveValue("https://example.com");
     await toolbar.getByLabel("Link URL").press("Escape");
     await expect(toolbar.getByLabel("Link URL")).toHaveCount(0);
+  });
+});
+
+test.describe("images", () => {
+  test("inserts remote links and uploads pasted or dropped image files", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_images_");
+    const title = uniqueName("Images ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await expect(page.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+
+    await page.getByRole("button", { name: "Insert image" }).click();
+    const dialog = page.getByRole("dialog", { name: "Insert image from URL" });
+    await dialog.getByLabel("Image URL").fill("https://example.com/photo.jpg");
+    await dialog.getByLabel("Alt text").fill("Remote photo");
+    await dialog.getByRole("button", { name: "Insert image" }).click();
+    await expect(dialog).toBeHidden();
+
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.waitForTimeout(300);
+    const renderedImages = page.locator(".cm-md-image");
+    await expect(renderedImages).toHaveCount(1);
+    await expect(renderedImages.first()).toHaveAttribute("alt", "Remote photo");
+    await expect(renderedImages.first()).toHaveAttribute(
+      "src",
+      "https://example.com/photo.jpg",
+    );
+
+    const uploadResponse = (kind) =>
+      page.waitForResponse((response) => {
+        const pathname = new URL(response.url()).pathname;
+        return (
+          response.request().method() === "POST" &&
+          /\/api\/documents\/[^/]+\/images$/u.test(pathname)
+        );
+      });
+
+    const pasteUpload = uploadResponse();
+    await focusEditorEnd(page);
+    await dispatchImageFile(page, "paste");
+    await pasteUpload;
+    await page.waitForTimeout(250);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.waitForTimeout(300);
+    await expect(renderedImages).toHaveCount(2, { timeout: 15_000 });
+
+    const dropUpload = uploadResponse();
+    await focusEditorEnd(page);
+    await dispatchImageFile(page, "drop");
+    await dropUpload;
+    await page.waitForTimeout(250);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.waitForTimeout(300);
+    await expect(renderedImages).toHaveCount(3, { timeout: 15_000 });
+
+    const sources = await renderedImages.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("src")),
+    );
+    const uploaded = sources.filter((source) =>
+      source?.startsWith("/api/documents/"),
+    );
+    expect(uploaded).toHaveLength(2);
+
+    const image = await page.evaluate(async (source) => {
+      const response = await fetch(source);
+      return {
+        status: response.status,
+        type: response.headers.get("content-type") || "",
+        size: (await response.arrayBuffer()).byteLength,
+      };
+    }, uploaded[0]);
+    expect(image.status).toBe(200);
+    expect(image.type).toContain("image/png");
+    expect(image.size).toBeGreaterThan(0);
   });
 });
 

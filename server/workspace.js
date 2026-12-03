@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Router } from "express";
+import express, { Router } from "express";
 import {
   canAccessDocument,
   canManageDocument,
@@ -9,6 +9,12 @@ import { deleteDocumentState, pruneDocumentConnections } from "./collab.js";
 import { getDb, toDocument, toFolder, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
 import { requireAuth } from "./auth.js";
+import {
+  MAX_IMAGE_BYTES,
+  deleteDocumentImages,
+  openDocumentImage,
+  saveDocumentImage,
+} from "./images.js";
 import { writeTextDocumentState } from "./ydoc.js";
 
 const MAX_NAME_LENGTH = 80;
@@ -322,6 +328,7 @@ workspaceRouter.delete("/folders/:id", requireAuth, async (req, res) => {
 
   // Foreign keys cascade through subfolders and their documents.
   db.prepare("DELETE FROM folders WHERE id = ?").run(existing.id);
+  await Promise.all(documents.map((row) => deleteDocumentImages(row.id)));
   await cleanupDocumentStates(documents.map((row) => row.id));
 
   res.status(204).end();
@@ -374,6 +381,36 @@ workspaceRouter.get("/documents/:id", requireAuth, (req, res) => {
   const row = accessibleDocumentRow(req.params.id, req.user);
   if (!row) throw new HttpError(404, "Document not found.");
   res.json({ document: toDocument(row) });
+});
+
+workspaceRouter.post(
+  "/documents/:id/images",
+  requireAuth,
+  express.raw({ type: () => true, limit: MAX_IMAGE_BYTES }),
+  async (req, res) => {
+    const row = accessibleDocumentRow(req.params.id, req.user);
+    if (!row) throw new HttpError(404, "Document not found.");
+
+    const filename = req.headers["x-file-name"];
+    const image = await saveDocumentImage(
+      row.id,
+      req.body,
+      typeof filename === "string" ? filename : "",
+    );
+    res.status(201).json({ image });
+  },
+);
+
+workspaceRouter.get("/documents/:id/images/:filename", requireAuth, async (req, res) => {
+  const row = accessibleDocumentRow(req.params.id, req.user);
+  if (!row) throw new HttpError(404, "Document not found.");
+
+  const image = await openDocumentImage(row.id, req.params.filename);
+  if (!image) throw new HttpError(404, "Image not found.");
+
+  res.type(image.content_type);
+  res.setHeader("Cache-Control", "private, max-age=3600");
+  res.sendFile(image.filePath, { dotfiles: "allow" });
 });
 
 workspaceRouter.get("/documents/:id/access", requireAuth, (req, res) => {
@@ -465,6 +502,7 @@ workspaceRouter.delete("/documents/:id", requireAuth, async (req, res) => {
   }
 
   db.prepare("DELETE FROM documents WHERE id = ?").run(existing.id);
+  await deleteDocumentImages(existing.id);
   await cleanupDocumentStates([existing.id]);
 
   res.status(204).end();
