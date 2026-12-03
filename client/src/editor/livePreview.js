@@ -1,0 +1,534 @@
+import { syntaxTree } from "@codemirror/language";
+import { StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
+
+/*
+ * Inline markdown renderer for CodeMirror.
+ *
+ * The document stays markdown on disk and in Yjs, but the editor decorates it so
+ * headings, emphasis, links, lists, quotes, code, tasks, images and tables read
+ * like a rendered document. The line that currently holds the cursor reveals its
+ * own markers so the source stays editable without a separate write/preview mode.
+ */
+
+const hide = Decoration.replace({});
+const mutedMark = Decoration.mark({ class: "cm-md-mark" });
+const inlineCode = Decoration.mark({ class: "cm-md-inline-code" });
+const linkText = Decoration.mark({ class: "cm-md-link" });
+const codeInfo = Decoration.mark({ class: "cm-md-code-info" });
+const tablePipe = Decoration.mark({ class: "cm-md-table-pipe" });
+const orderedMark = Decoration.mark({ class: "cm-md-ordered-mark" });
+
+function activeLineSet(state) {
+  const lines = new Set();
+  for (const range of state.selection.ranges) {
+    const first = state.doc.lineAt(range.from).number;
+    const last = state.doc.lineAt(range.to).number;
+    for (let line = first; line <= last; line += 1) lines.add(line);
+  }
+  return lines;
+}
+
+function nodeTouchesLines(state, activeLines, from, to) {
+  const first = state.doc.lineAt(from).number;
+  const last = state.doc.lineAt(Math.max(from, to - 1)).number;
+  for (let line = first; line <= last; line += 1) {
+    if (activeLines.has(line)) return true;
+  }
+  return false;
+}
+
+function cursorAtBlockMarker(state, node) {
+  const line = state.doc.lineAt(node.from);
+  return state.selection.ranges.some(
+    (range) => range.empty && range.head >= line.from && range.head <= node.to + 1,
+  );
+}
+
+function plainInline(text) {
+  return text
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/(^|[^*])\*([^*]+)\*/g, "$1$2")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+}
+
+function splitTableRow(line) {
+  let value = line.trim();
+  if (value.startsWith("|")) value = value.slice(1);
+  if (value.endsWith("|")) value = value.slice(0, -1);
+  return value.split("|").map((cell) => cell.trim());
+}
+
+function parseTable(source) {
+  const lines = source
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return { header: [], align: [], rows: [] };
+
+  const header = splitTableRow(lines[0]);
+  const separator = lines.length > 1 ? splitTableRow(lines[1]) : [];
+  const align = header.map((_, index) => {
+    const cell = separator[index] ?? "";
+    if (cell.startsWith(":") && cell.endsWith(":")) return "center";
+    if (cell.endsWith(":")) return "right";
+    return "left";
+  });
+  const rows = lines.slice(2).map(splitTableRow);
+  return { header, align, rows };
+}
+
+class BulletWidget extends WidgetType {
+  eq() {
+    return true;
+  }
+
+  toDOM() {
+    const bullet = document.createElement("span");
+    bullet.className = "cm-md-bullet";
+    bullet.setAttribute("aria-hidden", "true");
+    bullet.textContent = "•";
+    return bullet;
+  }
+}
+
+class RuleWidget extends WidgetType {
+  eq() {
+    return true;
+  }
+
+  toDOM() {
+    const rule = document.createElement("span");
+    rule.className = "cm-md-rule";
+    rule.setAttribute("aria-hidden", "true");
+    return rule;
+  }
+}
+
+class TaskWidget extends WidgetType {
+  constructor(from, to, checked) {
+    super();
+    this.from = from;
+    this.to = to;
+    this.checked = checked;
+  }
+
+  eq(other) {
+    return other.checked === this.checked;
+  }
+
+  toDOM(view) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.className = "cm-md-task-box";
+    box.checked = this.checked;
+    box.setAttribute("aria-label", this.checked ? "Mark task incomplete" : "Mark task complete");
+    box.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    box.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      view.dispatch({
+        changes: {
+          from: this.from,
+          to: this.to,
+          insert: this.checked ? "[ ]" : "[x]",
+        },
+      });
+      view.focus();
+    });
+    return box;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
+class TableWidget extends WidgetType {
+  constructor(source, from) {
+    super();
+    this.source = source;
+    this.from = from;
+  }
+
+  eq(other) {
+    return other.source === this.source && other.from === this.from;
+  }
+
+  toDOM(view) {
+    const { header, align, rows } = parseTable(this.source);
+    const wrap = document.createElement("div");
+    wrap.className = "cm-md-table-widget";
+    wrap.tabIndex = 0;
+    wrap.setAttribute("role", "button");
+    wrap.setAttribute("aria-label", "Rendered table. Click to edit the markdown.");
+    wrap.title = "Click to edit this table";
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    header.forEach((cell, index) => {
+      const th = document.createElement("th");
+      th.textContent = plainInline(cell);
+      th.style.textAlign = align[index] ?? "left";
+      headRow.append(th);
+    });
+    thead.append(headRow);
+    table.append(thead);
+
+    if (rows.length > 0) {
+      const tbody = document.createElement("tbody");
+      rows.forEach((row) => {
+        const tr = document.createElement("tr");
+        header.forEach((_, index) => {
+          const td = document.createElement("td");
+          td.textContent = plainInline(row[index] ?? "");
+          td.style.textAlign = align[index] ?? "left";
+          tr.append(td);
+        });
+        tbody.append(tr);
+      });
+      table.append(tbody);
+    }
+
+    wrap.append(table);
+
+    const edit = () => {
+      view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
+      view.focus();
+    };
+    wrap.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      edit();
+    });
+    wrap.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        edit();
+      }
+    });
+
+    return wrap;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
+class ImageWidget extends WidgetType {
+  constructor(source, alt, from) {
+    super();
+    this.source = source;
+    this.alt = alt;
+    this.from = from;
+  }
+
+  eq(other) {
+    return other.source === this.source && other.alt === this.alt;
+  }
+
+  toDOM(view) {
+    const img = document.createElement("img");
+    img.className = "cm-md-image";
+    img.src = this.source;
+    img.alt = this.alt;
+    img.loading = "lazy";
+    img.title = this.alt || "Image";
+    img.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
+      view.focus();
+    });
+    img.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
+        view.focus();
+      }
+    });
+    return img;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
+function buildDecorations(state, focused) {
+  const activeLines = focused ? activeLineSet(state) : new Set();
+  const ranges = [];
+  const lineClasses = new Map();
+  let revealed = [];
+
+  const addLineClass = (position, className) => {
+    const line = state.doc.lineAt(position);
+    let classes = lineClasses.get(line.from);
+    if (!classes) {
+      classes = new Set();
+      lineClasses.set(line.from, classes);
+    }
+    classes.add(className);
+  };
+
+  const addLineClasses = (from, to, className) => {
+    const first = state.doc.lineAt(from).number;
+    const last = state.doc.lineAt(Math.max(from, to - 1)).number;
+    for (let number = first; number <= last; number += 1) {
+      addLineClass(state.doc.line(number).from, className);
+    }
+  };
+
+  const isRevealed = (from, to) =>
+    nodeTouchesLines(state, activeLines, from, to) ||
+    revealed.some(([start, end]) => from >= start && from < end);
+
+  const conceal = (from, to) => {
+    if (to <= from) return;
+    ranges.push(isRevealed(from, to) ? mutedMark.range(from, to) : hide.range(from, to));
+  };
+
+  syntaxTree(state).iterate({
+    enter(reference) {
+      const node = reference.node;
+      const name = reference.name;
+
+      if (/^ATXHeading[1-6]$/.test(name)) {
+        const level = Number(name.slice(-1));
+        addLineClass(node.from, "cm-md-heading");
+        addLineClass(node.from, `cm-md-h${level}`);
+        return true;
+      }
+
+      if (name === "SetextHeading1" || name === "SetextHeading2") {
+        const level = name.endsWith("1") ? 1 : 2;
+        addLineClass(node.from, "cm-md-heading");
+        addLineClass(node.from, `cm-md-h${level}`);
+        return true;
+      }
+
+      if (name === "HeaderMark") {
+        // Block markers stay hidden even while editing. Put the cursor at the
+        // start of the line to expose them, e.g. to change a heading level.
+        if (cursorAtBlockMarker(state, node)) {
+          ranges.push(mutedMark.range(node.from, node.to));
+        } else {
+          let end = node.to;
+          if (state.doc.sliceString(end, end + 1) === " ") end += 1;
+          ranges.push(hide.range(node.from, end));
+        }
+        return false;
+      }
+
+      if (name === "EmphasisMark" || name === "StrikethroughMark") {
+        conceal(node.from, node.to);
+        return false;
+      }
+
+      if (name === "InlineCode") {
+        ranges.push(inlineCode.range(node.from, node.to));
+        return true;
+      }
+
+      if (name === "CodeMark") {
+        const fence = node.node.parent?.name === "FencedCode";
+        if (fence) {
+          if (cursorAtBlockMarker(state, node)) {
+            ranges.push(mutedMark.range(node.from, node.to));
+          } else {
+            ranges.push(hide.range(node.from, node.to));
+          }
+        } else {
+          conceal(node.from, node.to);
+        }
+        return false;
+      }
+
+      if (name === "CodeInfo") {
+        ranges.push(codeInfo.range(node.from, node.to));
+        return false;
+      }
+
+      if (name === "FencedCode") {
+        const first = state.doc.lineAt(node.from).number;
+        const last = state.doc.lineAt(node.to).number;
+        for (let number = first; number <= last; number += 1) {
+          const line = state.doc.line(number);
+          let className = "cm-md-codeblock";
+          if (number === first) className += " cm-md-codeblock-start";
+          if (number === last) className += " cm-md-codeblock-end";
+          addLineClass(line.from, className);
+        }
+        return true;
+      }
+
+      if (name === "Blockquote") {
+        addLineClasses(node.from, node.to, "cm-md-quote");
+        return true;
+      }
+
+      if (name === "QuoteMark") {
+        if (cursorAtBlockMarker(state, node)) {
+          ranges.push(mutedMark.range(node.from, node.to));
+        } else {
+          ranges.push(hide.range(node.from, node.to));
+        }
+        return false;
+      }
+
+      if (name === "Link") {
+        if (!isRevealed(node.from, node.to)) ranges.push(linkText.range(node.from, node.to));
+        return true;
+      }
+
+      if (name === "Image") {
+        if (isRevealed(node.from, node.to)) return true;
+        const source = state.doc.sliceString(node.from, node.to);
+        const match = /^!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/.exec(source);
+        if (!match) return true;
+        ranges.push(
+          Decoration.replace({
+            widget: new ImageWidget(match[2], match[1], node.from),
+          }).range(node.from, node.to),
+        );
+        return false;
+      }
+
+      if (name === "LinkMark" || name === "LinkTitle") {
+        conceal(node.from, node.to);
+        return false;
+      }
+
+      if (name === "URL") {
+        const parent = node.node.parent;
+        const parentSource = parent ? state.doc.sliceString(parent.from, node.from) : "";
+        const isAutolink = parentSource.endsWith("<");
+        const isImage = parent?.name === "Image";
+        if (!isAutolink && !isImage) conceal(node.from, node.to);
+        return false;
+      }
+
+      if (name === "TaskMarker") {
+        const checked = state.doc.sliceString(node.from, node.to).toLowerCase() === "[x]";
+        addLineClass(node.from, "cm-md-task-line");
+        if (cursorAtBlockMarker(state, node)) {
+          ranges.push(mutedMark.range(node.from, node.to));
+        } else {
+          ranges.push(
+            Decoration.replace({
+              widget: new TaskWidget(node.from, node.to, checked),
+            }).range(node.from, node.to),
+          );
+        }
+        return false;
+      }
+
+      if (name === "ListMark") {
+        const showMarker = cursorAtBlockMarker(state, node);
+        const item = node.node.parent;
+        const isTask = Boolean(item?.getChild("Task"));
+        if (isTask) {
+          ranges.push(
+            showMarker
+              ? mutedMark.range(node.from, node.to)
+              : hide.range(node.from, node.to),
+          );
+          return false;
+        }
+        const list = item?.parent;
+        if (list?.name === "BulletList") {
+          ranges.push(
+            showMarker
+              ? mutedMark.range(node.from, node.to)
+              : Decoration.replace({ widget: new BulletWidget() }).range(node.from, node.to),
+          );
+        } else {
+          ranges.push(orderedMark.range(node.from, node.to));
+        }
+        return false;
+      }
+
+      if (name === "HorizontalRule") {
+        addLineClass(node.from, "cm-md-rule-line");
+        if (!isRevealed(node.from, node.to)) {
+          ranges.push(Decoration.replace({ widget: new RuleWidget() }).range(node.from, node.to));
+        }
+        return false;
+      }
+
+      if (name === "Table") {
+        const active = nodeTouchesLines(state, activeLines, node.from, node.to);
+        if (active) {
+          revealed.push([node.from, node.to]);
+          addLineClasses(node.from, node.to, "cm-md-table-raw");
+          return true;
+        }
+        const from = state.doc.lineAt(node.from).from;
+        const to = state.doc.lineAt(node.to).to;
+        ranges.push(
+          Decoration.replace({
+            block: true,
+            widget: new TableWidget(state.doc.sliceString(node.from, node.to), from),
+          }).range(from, to),
+        );
+        return false;
+      }
+
+      if (name === "TableDelimiter") {
+        ranges.push(tablePipe.range(node.from, node.to));
+        return false;
+      }
+
+      return true;
+    },
+  });
+
+  for (const [from, classes] of lineClasses) {
+    ranges.push(Decoration.line({ class: [...classes].join(" ") }).range(from));
+  }
+
+  return Decoration.set(ranges, true);
+}
+
+const liveFocus = StateEffect.define();
+
+const liveState = StateField.define({
+  create(state) {
+    return { focused: false, decorations: buildDecorations(state, false) };
+  },
+  update(value, transaction) {
+    let focused = value.focused;
+    for (const effect of transaction.effects) {
+      if (effect.is(liveFocus)) focused = effect.value;
+    }
+    if (transaction.docChanged || transaction.selection || focused !== value.focused) {
+      return { focused, decorations: buildDecorations(transaction.state, focused) };
+    }
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
+});
+
+const focusWatcher = ViewPlugin.fromClass(
+  class {
+    update(update) {
+      if (!update.focusChanged) return;
+      const view = update.view;
+      // Dispatching inside a plugin update is illegal; wait for the next frame.
+      requestAnimationFrame(() => {
+        if (!view.dom.isConnected) return;
+        if (view.state.field(liveState).focused === view.hasFocus) return;
+        view.dispatch({ effects: liveFocus.of(view.hasFocus) });
+      });
+    }
+  },
+);
+
+export function liveMarkdown() {
+  return [liveState, focusWatcher];
+}

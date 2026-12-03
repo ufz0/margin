@@ -1,0 +1,43 @@
+{
+  "name": "margin-markdown",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Margin — a collaborative markdown editor with folders, shared documents and live cursors.",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c yellow,cyan \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "node --watch server/index.js",
+    "dev:client": "vite",
+    "build": "vite build",
+    "start": "NODE_ENV=production node server/index.js",
+    "preview": "vite preview",
+    "test:api": "node tests/api.test.js",
+    "test:e2e": "playwright test",
+    "seed:demo": "node server/seed.js"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.8.1",
+    "@codemirror/lang-markdown": "^6.3.4",
+    "@codemirror/language": "^6.11.3",
+    "@codemirror/language-data": "^6.5.1",
+    "@codemirror/search": "^6.5.11",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.38.1",
+    "@lezer/highlight": "^1.2.5",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.1.0",
+    "lib0": "^0.2.114",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "ws": "^8.18.3",
+    "y-codemirror.next": "^0.3.6",
+    "y-websocket": "^3.1.0",
+    "yjs": "^13.6.27"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "concurrently": "^9.2.1",
+    "vite": "^8.4.0"
+  }
+}

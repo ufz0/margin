@@ -1,0 +1,863 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import { WebSocket } from "ws";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+
+const ROOT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const PASSWORD = "margin-pass-123";
+const MESSAGE_SYNC = 0;
+const MESSAGE_AWARENESS = 1;
+
+let child = null;
+let dataDir = null;
+let baseUrl = null;
+let wsBaseUrl = null;
+let logs = "";
+let usernameCounter = 0;
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function waitFor(check, { timeout = 5000, interval = 50, label = "condition" } = {}) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await delay(interval);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+function uniqueUsername(prefix = "tester") {
+  const suffix = `${Date.now().toString(36)}${(usernameCounter++).toString(36)}`;
+  return `${prefix}${suffix}`.toLowerCase().slice(0, 32);
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.unref();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close((error) => (error ? reject(error) : resolve(port)));
+    });
+  });
+}
+
+async function waitForHealth() {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`Server exited before becoming healthy.\n${logs}`);
+    }
+    try {
+      const response = await fetch(`${baseUrl}/api/health`, {
+        signal: AbortSignal.timeout(500),
+      });
+      if (response.ok) return;
+    } catch {
+      // Server has not bound yet.
+    }
+    await delay(100);
+  }
+  throw new Error(`Server did not become healthy within 15s.\n${logs}`);
+}
+
+class CookieJar {
+  constructor() {
+    this.cookies = new Map();
+  }
+
+  store(headers) {
+    const values =
+      typeof headers.getSetCookie === "function"
+        ? headers.getSetCookie()
+        : headers.get("set-cookie")
+          ? [headers.get("set-cookie")]
+          : [];
+
+    for (const header of values) {
+      const [pair] = header.split(";");
+      const separator = pair.indexOf("=");
+      if (separator === -1) continue;
+      const name = pair.slice(0, separator).trim();
+      const value = pair.slice(separator + 1).trim();
+      const expired =
+        value.length === 0 ||
+        /max-age=0(?:[;\s]|$)/i.test(header) ||
+        /expires=thu, 01 jan 1970/i.test(header);
+      if (expired) this.cookies.delete(name);
+      else this.cookies.set(name, value);
+    }
+  }
+
+  get(name) {
+    return this.cookies.get(name);
+  }
+
+  set(name, value) {
+    this.cookies.set(name, value);
+  }
+
+  header() {
+    return [...this.cookies.entries()]
+      .map(([name, value]) => `${name}=${value}`)
+      .join("; ");
+  }
+}
+
+function createClient() {
+  const jar = new CookieJar();
+
+  return {
+    jar,
+    async request(pathname, { method = "GET", body, headers = {} } = {}) {
+      const requestHeaders = { ...headers };
+      const cookie = jar.header();
+      const hasCookie = Object.keys(requestHeaders).some(
+        (name) => name.toLowerCase() === "cookie",
+      );
+      if (cookie && !hasCookie) requestHeaders.Cookie = cookie;
+
+      let payload;
+      if (body !== undefined) {
+        requestHeaders["Content-Type"] = "application/json";
+        payload = JSON.stringify(body);
+      }
+
+      const response = await fetch(`${baseUrl}${pathname}`, {
+        method,
+        headers: requestHeaders,
+        body: payload,
+        redirect: "manual",
+      });
+      jar.store(response.headers);
+
+      const text = await response.text();
+      let parsed = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = text;
+        }
+      }
+
+      return { status: response.status, body: parsed, headers: response.headers };
+    },
+  };
+}
+
+function assertUserShape(user) {
+  assert.ok(user && typeof user === "object");
+  assert.deepEqual(Object.keys(user).sort(), ["color", "createdAt", "id", "username"]);
+  assert.match(user.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+  assert.equal(typeof user.username, "string");
+  assert.match(user.color, /^#[0-9a-f]{6}$/i);
+  assert.equal(typeof user.createdAt, "number");
+}
+
+async function registerUser(client = createClient(), prefix = "tester") {
+  const username = uniqueUsername(prefix);
+  const response = await client.request("/api/auth/register", {
+    method: "POST",
+    body: { username, password: PASSWORD },
+  });
+  assert.equal(response.status, 201, `register failed: ${JSON.stringify(response.body)}`);
+  assertUserShape(response.body.user);
+  return { client, username, password: PASSWORD, user: response.body.user };
+}
+
+function documentStatePath(documentId) {
+  return path.join(dataDir, "docs", `${documentId}.bin`);
+}
+
+async function readSavedContent(filePath) {
+  const state = await fs.readFile(filePath);
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, new Uint8Array(state));
+    return doc.getText("content").toString();
+  } finally {
+    doc.destroy();
+  }
+}
+
+function waitForSocketClose(ws, timeout = 5000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        ws.terminate();
+      } catch {
+        // Already closed.
+      }
+      reject(new Error("Timed out waiting for WebSocket close"));
+    }, timeout);
+
+    ws.once("error", () => {
+      // A close event normally follows; the timer covers the rest.
+    });
+    ws.once("close", (code, reason) => {
+      clearTimeout(timer);
+      resolve({ code, reason: reason.toString() });
+    });
+  });
+}
+
+class CollabClient {
+  constructor(documentId, cookie) {
+    this.doc = new Y.Doc();
+    this.awareness = new awarenessProtocol.Awareness(this.doc);
+    this.awareness.setLocalState(null);
+    this.closing = false;
+    this.closePromise = null;
+
+    this.closed = new Promise((resolve) => {
+      this.resolveClosed = resolve;
+    });
+    this.synced = new Promise((resolve, reject) => {
+      this.resolveSynced = resolve;
+      this.rejectSynced = reject;
+    });
+
+    this.ws = new WebSocket(`${wsBaseUrl}/collab/${documentId}`, {
+      headers: { Cookie: cookie },
+    });
+
+    this.opened = new Promise((resolve, reject) => {
+      this.ws.once("open", resolve);
+      this.ws.once("error", reject);
+    });
+
+    this.ws.on("message", (data) => this.handleMessage(data));
+    this.ws.on("error", (error) => {
+      this.rejectSynced?.(error);
+    });
+    this.ws.on("close", (code, reason) => {
+      this.resolveClosed({ code, reason: reason.toString() });
+    });
+
+    this.doc.on("update", (update, origin) => {
+      if (origin === "server" || this.closing) return;
+      this.sendSyncUpdate(update);
+    });
+
+    this.awareness.on("update", ({ added, updated, removed }, origin) => {
+      if (origin === "server" || this.closing) return;
+      const clientIds = [...added, ...updated, ...removed];
+      if (clientIds.length === 0) return;
+
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, MESSAGE_AWARENESS);
+      encoding.writeVarUint8Array(
+        encoder,
+        awarenessProtocol.encodeAwarenessUpdate(this.awareness, clientIds),
+      );
+      this.send(encoding.toUint8Array(encoder));
+    });
+  }
+
+  async connect() {
+    await withTimeout(this.opened, 5000, "WebSocket open");
+    this.sendSyncStep1();
+    await withTimeout(this.synced, 8000, "initial Yjs sync");
+    return this;
+  }
+
+  get content() {
+    return this.doc.getText("content").toString();
+  }
+
+  send(payload) {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(payload);
+  }
+
+  sendSyncStep1() {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MESSAGE_SYNC);
+    syncProtocol.writeSyncStep1(encoder, this.doc);
+    this.send(encoding.toUint8Array(encoder));
+  }
+
+  sendSyncUpdate(update) {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MESSAGE_SYNC);
+    syncProtocol.writeUpdate(encoder, update);
+    this.send(encoding.toUint8Array(encoder));
+  }
+
+  handleMessage(data) {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    const decoder = decoding.createDecoder(bytes);
+    const messageType = decoding.readVarUint(decoder);
+
+    if (messageType === MESSAGE_SYNC) {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, MESSAGE_SYNC);
+      const syncType = syncProtocol.readSyncMessage(decoder, encoder, this.doc, "server");
+      if (encoding.length(encoder) > 1) this.send(encoding.toUint8Array(encoder));
+
+      if (syncType === syncProtocol.messageYjsSyncStep2 && this.resolveSynced) {
+        this.resolveSynced();
+        this.resolveSynced = null;
+      }
+    } else if (messageType === MESSAGE_AWARENESS) {
+      awarenessProtocol.applyAwarenessUpdate(
+        this.awareness,
+        decoding.readVarUint8Array(decoder),
+        "server",
+      );
+    }
+  }
+
+  async close() {
+    if (this.closePromise) return this.closePromise;
+
+    this.closePromise = (async () => {
+      this.closing = true;
+      if (
+        this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING
+      ) {
+        try {
+          this.ws.close(1000, "test complete");
+        } catch {
+          // Already closing.
+        }
+      }
+      await withTimeout(this.closed, 5000, "WebSocket close").catch(() => {});
+      this.awareness.destroy();
+      this.doc.destroy();
+    })();
+
+    return this.closePromise;
+  }
+}
+
+before(async () => {
+  dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "margin-api-"));
+  const port = await getFreePort();
+  baseUrl = `http://127.0.0.1:${port}`;
+  wsBaseUrl = `ws://127.0.0.1:${port}`;
+
+  child = spawn(process.execPath, ["server/index.js"], {
+    cwd: ROOT_DIR,
+    env: {
+      ...process.env,
+      NODE_ENV: "test",
+      HOST: "127.0.0.1",
+      PORT: String(port),
+      DATA_DIR: dataDir,
+      SEED_DEMO: "false",
+      COOKIE_SECURE: "false",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    logs += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    logs += chunk;
+  });
+
+  await waitForHealth();
+});
+
+after(async () => {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    child.kill("SIGTERM");
+    await Promise.race([exited, delay(6000)]);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await Promise.race([exited, delay(2000)]);
+    }
+  }
+
+  if (dataDir) {
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("health endpoint responds without a session", async () => {
+  const response = await fetch(`${baseUrl}/api/health`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+});
+
+test("register creates a user and a session cookie", async () => {
+  const client = createClient();
+  const username = uniqueUsername("alice");
+  const response = await client.request("/api/auth/register", {
+    method: "POST",
+    body: { username, password: PASSWORD },
+  });
+
+  assert.equal(response.status, 201);
+  assertUserShape(response.body.user);
+  assert.equal(response.body.user.username, username);
+
+  const setCookies = response.headers.getSetCookie();
+  const sessionHeader = setCookies.find((value) => value.startsWith("margin_session="));
+  assert.ok(sessionHeader, "expected a margin_session cookie");
+  assert.match(sessionHeader, /HttpOnly/i);
+  assert.match(sessionHeader, /SameSite=Lax/i);
+  assert.doesNotMatch(sessionHeader, /;\s*Secure/i);
+
+  const token = client.jar.get("margin_session");
+  assert.equal(typeof token, "string");
+  assert.equal(token.length, 43);
+
+  const me = await client.request("/api/auth/me");
+  assert.equal(me.status, 200);
+  assert.deepEqual(me.body.user, response.body.user);
+
+  const users = await client.request("/api/users");
+  assert.equal(users.status, 200);
+  assert.ok(users.body.users.some((user) => user.id === response.body.user.id));
+  for (const listed of users.body.users) assertUserShape(listed);
+});
+
+test("duplicate usernames are rejected case-insensitively", async () => {
+  const first = await registerUser(createClient(), "dupe");
+  const secondClient = createClient();
+  const duplicate = await secondClient.request("/api/auth/register", {
+    method: "POST",
+    body: { username: first.username.toUpperCase(), password: PASSWORD },
+  });
+
+  assert.equal(duplicate.status, 409);
+  assert.equal(typeof duplicate.body.error, "string");
+  assert.match(duplicate.body.error, /taken/i);
+  assert.equal(secondClient.jar.get("margin_session"), undefined);
+});
+
+test("register validates usernames and password length", async () => {
+  const client = createClient();
+  const shortPassword = await client.request("/api/auth/register", {
+    method: "POST",
+    body: { username: uniqueUsername("short"), password: "1234567" },
+  });
+  assert.equal(shortPassword.status, 400);
+  assert.match(shortPassword.body.error, /8/);
+
+  const longPassword = await client.request("/api/auth/register", {
+    method: "POST",
+    body: { username: uniqueUsername("long"), password: "x".repeat(129) },
+  });
+  assert.equal(longPassword.status, 400);
+
+  const shortUsername = await client.request("/api/auth/register", {
+    method: "POST",
+    body: { username: "a", password: PASSWORD },
+  });
+  assert.equal(shortUsername.status, 400);
+
+  const badUsername = await client.request("/api/auth/register", {
+    method: "POST",
+    body: { username: "not allowed", password: PASSWORD },
+  });
+  assert.equal(badUsername.status, 400);
+
+  const missingBody = await client.request("/api/auth/register", { method: "POST" });
+  assert.equal(missingBody.status, 400);
+  assert.equal(typeof missingBody.body.error, "string");
+});
+
+test("login rejects a wrong password and accepts the right one", async () => {
+  const registered = await registerUser(createClient(), "login");
+  const client = createClient();
+
+  const wrong = await client.request("/api/auth/login", {
+    method: "POST",
+    body: { username: registered.username, password: "wrong-password" },
+  });
+  assert.equal(wrong.status, 401);
+  assert.match(wrong.body.error, /incorrect/i);
+
+  const unknown = await client.request("/api/auth/login", {
+    method: "POST",
+    body: { username: uniqueUsername("nobody"), password: PASSWORD },
+  });
+  assert.equal(unknown.status, 401);
+
+  const correct = await client.request("/api/auth/login", {
+    method: "POST",
+    body: { username: registered.username.toUpperCase(), password: PASSWORD },
+  });
+  assert.equal(correct.status, 200);
+  assert.equal(correct.body.user.id, registered.user.id);
+  assert.ok(client.jar.get("margin_session"));
+
+  const me = await client.request("/api/auth/me");
+  assert.equal(me.status, 200);
+  assert.equal(me.body.user.id, registered.user.id);
+});
+
+test("me rejects requests without a session", async () => {
+  const client = createClient();
+  const me = await client.request("/api/auth/me");
+  assert.equal(me.status, 401);
+  assert.deepEqual(me.body, { error: "Not signed in" });
+});
+
+test("documents can be created, listed, renamed, moved, and deleted without touching content", async () => {
+  const { client, user } = await registerUser(createClient(), "docs");
+
+  const folderResponse = await client.request("/api/folders", {
+    method: "POST",
+    body: { name: "  Projects  ", parentId: null },
+  });
+  assert.equal(folderResponse.status, 201);
+  const folder = folderResponse.body.folder;
+  assert.equal(folder.name, "Projects");
+  assert.equal(folder.parentId, null);
+  assert.equal(folder.createdBy, user.id);
+
+  const createResponse = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "  Draft notes  ", folderId: null },
+  });
+  assert.equal(createResponse.status, 201);
+  const document = createResponse.body.document;
+  assert.equal(document.title, "Draft notes");
+  assert.equal(document.folderId, null);
+  assert.equal(document.createdBy, user.id);
+  assert.equal(typeof document.createdAt, "number");
+  assert.equal(typeof document.updatedAt, "number");
+
+  const stateFile = documentStatePath(document.id);
+  const initialState = await fs.readFile(stateFile);
+  assert.equal(
+    await readSavedContent(stateFile),
+    "# Draft notes\n\n",
+    "a titled document should start with a markdown heading",
+  );
+
+  const tree = await client.request("/api/tree");
+  assert.equal(tree.status, 200);
+  assert.ok(tree.body.folders.some((item) => item.id === folder.id));
+  assert.ok(tree.body.documents.some((item) => item.id === document.id));
+
+  const renamed = await client.request(`/api/documents/${document.id}`, {
+    method: "PATCH",
+    body: { title: "Final notes" },
+  });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.body.document.title, "Final notes");
+  assert.equal(renamed.body.document.folderId, null);
+  assert.ok(renamed.body.document.updatedAt >= document.updatedAt);
+
+  const afterRenameState = await fs.readFile(stateFile);
+  assert.deepEqual(
+    afterRenameState,
+    initialState,
+    "renaming must not rewrite Yjs content",
+  );
+
+  const badMove = await client.request(`/api/documents/${document.id}`, {
+    method: "PATCH",
+    body: { folderId: randomUUID() },
+  });
+  assert.equal(badMove.status, 400);
+
+  const moved = await client.request(`/api/documents/${document.id}`, {
+    method: "PATCH",
+    body: { folderId: folder.id },
+  });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.document.folderId, folder.id);
+
+  const fetched = await client.request(`/api/documents/${document.id}`);
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.body.document.title, "Final notes");
+  assert.equal(fetched.body.document.folderId, folder.id);
+
+  const untitledResponse = await client.request("/api/documents", {
+    method: "POST",
+    body: { folderId: folder.id },
+  });
+  assert.equal(untitledResponse.status, 201);
+  const untitled = untitledResponse.body.document;
+  assert.equal(untitled.title, "Untitled document");
+  assert.equal(untitled.folderId, folder.id);
+
+  const untitledFile = documentStatePath(untitled.id);
+  assert.equal(await readSavedContent(untitledFile), "", "untitled documents start empty");
+
+  const deleted = await client.request(`/api/documents/${untitled.id}`, {
+    method: "DELETE",
+  });
+  assert.equal(deleted.status, 204);
+  await assert.rejects(fs.access(untitledFile));
+  assert.equal((await client.request(`/api/documents/${untitled.id}`)).status, 404);
+});
+
+test("folders nest, reject cycles, and cascade delete documents and Yjs state", async () => {
+  const { client } = await registerUser(createClient(), "folders");
+
+  const root = (
+    await client.request("/api/folders", {
+      method: "POST",
+      body: { name: "Root", parentId: null },
+    })
+  ).body.folder;
+  const child = (
+    await client.request("/api/folders", {
+      method: "POST",
+      body: { name: "Child", parentId: root.id },
+    })
+  ).body.folder;
+  const grandchild = (
+    await client.request("/api/folders", {
+      method: "POST",
+      body: { name: "Grandchild", parentId: child.id },
+    })
+  ).body.folder;
+
+  assert.equal(child.parentId, root.id);
+  assert.equal(grandchild.parentId, child.id);
+
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Deep doc", folderId: grandchild.id },
+    })
+  ).body.document;
+  const stateFile = documentStatePath(document.id);
+  await fs.access(stateFile);
+
+  const missingParent = await client.request("/api/folders", {
+    method: "POST",
+    body: { name: "Orphan", parentId: randomUUID() },
+  });
+  assert.equal(missingParent.status, 400);
+
+  const cycle = await client.request(`/api/folders/${root.id}`, {
+    method: "PATCH",
+    body: { parentId: grandchild.id },
+  });
+  assert.equal(cycle.status, 400);
+  assert.match(cycle.body.error, /inside itself|subfolder/i);
+
+  const selfCycle = await client.request(`/api/folders/${child.id}`, {
+    method: "PATCH",
+    body: { parentId: child.id },
+  });
+  assert.equal(selfCycle.status, 400);
+
+  const loose = (
+    await client.request("/api/folders", {
+      method: "POST",
+      body: { name: "Loose", parentId: null },
+    })
+  ).body.folder;
+  const movedFolder = await client.request(`/api/folders/${loose.id}`, {
+    method: "PATCH",
+    body: { parentId: root.id },
+  });
+  assert.equal(movedFolder.status, 200);
+  assert.equal(movedFolder.body.folder.parentId, root.id);
+
+  const deleted = await client.request(`/api/folders/${root.id}`, {
+    method: "DELETE",
+  });
+  assert.equal(deleted.status, 204);
+
+  const tree = await client.request("/api/tree");
+  assert.equal(tree.status, 200);
+  const folderIds = new Set(tree.body.folders.map((folder) => folder.id));
+  assert.equal(folderIds.has(root.id), false);
+  assert.equal(folderIds.has(child.id), false);
+  assert.equal(folderIds.has(grandchild.id), false);
+  assert.equal(folderIds.has(loose.id), false);
+  assert.equal(tree.body.documents.some((item) => item.id === document.id), false);
+
+  assert.equal((await client.request(`/api/documents/${document.id}`)).status, 404);
+  await assert.rejects(
+    fs.access(stateFile),
+    "cascade delete should remove the document's Yjs state",
+  );
+});
+
+test("workspace endpoints require a session and unknown API routes are JSON 404s", async () => {
+  const client = createClient();
+
+  const tree = await client.request("/api/tree");
+  assert.equal(tree.status, 401);
+  assert.deepEqual(tree.body, { error: "Not signed in" });
+
+  const create = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "Sneaky" },
+  });
+  assert.equal(create.status, 401);
+
+  const users = await client.request("/api/users");
+  assert.equal(users.status, 401);
+
+  const remove = await client.request(`/api/folders/${randomUUID()}`, {
+    method: "DELETE",
+  });
+  assert.equal(remove.status, 401);
+
+  const logout = await client.request("/api/auth/logout", { method: "POST" });
+  assert.equal(logout.status, 401);
+  assert.deepEqual(logout.body, { error: "Not signed in" });
+
+  const unknown = await client.request("/api/does-not-exist");
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(unknown.body, { error: "Not found" });
+
+  const badJson = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: '{"username":',
+  });
+  assert.equal(badJson.status, 400);
+  const badJsonBody = await badJson.json();
+  assert.equal(badJsonBody.error, "Invalid JSON body.");
+  assert.equal("stack" in badJsonBody, false);
+});
+
+test("logout deletes the session", async () => {
+  const { client } = await registerUser(createClient(), "logout");
+  const token = client.jar.get("margin_session");
+  assert.ok(token);
+
+  const logout = await client.request("/api/auth/logout", { method: "POST" });
+  assert.equal(logout.status, 204);
+  assert.equal(client.jar.get("margin_session"), undefined);
+
+  const clearedCookie = logout.headers
+    .getSetCookie()
+    .find((value) => value.startsWith("margin_session="));
+  assert.ok(clearedCookie);
+  assert.match(clearedCookie, /margin_session=;/);
+
+  const staleClient = createClient();
+  staleClient.jar.set("margin_session", token);
+  const me = await staleClient.request("/api/auth/me");
+  assert.equal(me.status, 401);
+});
+
+test("unauthenticated collaboration upgrades close with 4401", async () => {
+  const { client } = await registerUser(createClient(), "ws-anon");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Private notes" },
+    })
+  ).body.document;
+
+  const socket = new WebSocket(`${wsBaseUrl}/collab/${document.id}`);
+  const closed = await waitForSocketClose(socket);
+  assert.equal(closed.code, 4401);
+  assert.match(closed.reason, /signed in/i);
+});
+
+test("unknown documents close collaboration with 4404", async () => {
+  const { client } = await registerUser(createClient(), "ws-missing");
+  const socket = new WebSocket(`${wsBaseUrl}/collab/${randomUUID()}`, {
+    headers: { Cookie: client.jar.header() },
+  });
+  const closed = await waitForSocketClose(socket);
+  assert.equal(closed.code, 4404);
+});
+
+test("collaboration syncs content, relays awareness, and flushes on disconnect", async () => {
+  const { client, user } = await registerUser(createClient(), "collab");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Collab doc" },
+    })
+  ).body.document;
+  const stateFile = documentStatePath(document.id);
+  const cookie = client.jar.header();
+
+  let primary = null;
+  let observer = null;
+  let reloaded = null;
+
+  try {
+    primary = await new CollabClient(document.id, cookie).connect();
+    assert.equal(primary.content, "# Collab doc\n\n");
+
+    const primaryText = primary.doc.getText("content");
+    primary.doc.transact(() => {
+      primaryText.insert(primaryText.length, "First line from primary.\n");
+    });
+
+    await waitFor(
+      async () => (await readSavedContent(stateFile)).includes("First line from primary."),
+      { label: "debounced Yjs save" },
+    );
+
+    observer = await new CollabClient(document.id, cookie).connect();
+    assert.match(observer.content, /First line from primary\./);
+
+    primary.awareness.setLocalState({
+      user: { id: user.id, username: user.username, color: user.color },
+    });
+    await waitFor(
+      () =>
+        observer.awareness.getStates().get(primary.doc.clientID)?.user?.username ===
+        user.username,
+      { label: "awareness relay" },
+    );
+
+    const departingClientId = primary.doc.clientID;
+    await primary.close();
+    primary = null;
+
+    await waitFor(
+      () => !observer.awareness.getStates().has(departingClientId),
+      { label: "awareness removal" },
+    );
+
+    const observerText = observer.doc.getText("content");
+    observer.doc.transact(() => {
+      observerText.insert(observerText.length, "Flushed on last disconnect.\n");
+    });
+    await observer.close();
+    observer = null;
+
+    await waitFor(
+      async () =>
+        (await readSavedContent(stateFile)).includes("Flushed on last disconnect."),
+      { label: "flush on last disconnect" },
+    );
+
+    reloaded = await new CollabClient(document.id, cookie).connect();
+    assert.match(reloaded.content, /First line from primary\./);
+    assert.match(reloaded.content, /Flushed on last disconnect\./);
+  } finally {
+    if (primary) await primary.close();
+    if (observer) await observer.close();
+    if (reloaded) await reloaded.close();
+  }
+});

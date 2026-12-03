@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../lib/api";
+
+const emptyTree = { folders: [], documents: [] };
+
+/**
+ * Loads the shared workspace tree and exposes the mutations the sidebar needs.
+ * Every mutation refreshes the tree so all counts and names stay accurate.
+ */
+export function useWorkspace(enabled) {
+  const [tree, setTree] = useState(emptyTree);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await api("/tree");
+      setTree({ folders: data.folders ?? [], documents: data.documents ?? [] });
+      setError(null);
+      return data;
+    } catch (err) {
+      setError(err.message);
+      throw err;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) {
+      setTree(emptyTree);
+      setLoading(true);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    api("/tree")
+      .then((data) => {
+        if (cancelled) return;
+        setTree({ folders: data.folders ?? [], documents: data.documents ?? [] });
+        setError(null);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled]);
+
+  // Keep the shared tree fresh while the tab is visible (other people may add docs).
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const data = await api("/tree");
+        if (cancelled) return;
+        setTree({ folders: data.folders ?? [], documents: data.documents ?? [] });
+      } catch {
+        // A silent refresh failure should not replace the working tree.
+      }
+    };
+    const interval = window.setInterval(tick, 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [enabled]);
+
+  const createDocument = useCallback(
+    async (title, folderId = null) => {
+      const data = await api("/documents", {
+        method: "POST",
+        body: { title, folderId },
+      });
+      await refresh();
+      return data.document;
+    },
+    [refresh],
+  );
+
+  const createFolder = useCallback(
+    async (name, parentId = null) => {
+      const data = await api("/folders", {
+        method: "POST",
+        body: { name, parentId },
+      });
+      await refresh();
+      return data.folder;
+    },
+    [refresh],
+  );
+
+  const renameDocument = useCallback(
+    async (id, title) => {
+      await api(`/documents/${id}`, { method: "PATCH", body: { title } });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const deleteDocument = useCallback(
+    async (id) => {
+      await api(`/documents/${id}`, { method: "DELETE" });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const moveDocument = useCallback(
+    async (id, folderId) => {
+      await api(`/documents/${id}`, { method: "PATCH", body: { folderId } });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const renameFolder = useCallback(
+    async (id, name) => {
+      await api(`/folders/${id}`, { method: "PATCH", body: { name } });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const deleteFolder = useCallback(
+    async (id) => {
+      await api(`/folders/${id}`, { method: "DELETE" });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const moveFolder = useCallback(
+    async (id, parentId) => {
+      await api(`/folders/${id}`, { method: "PATCH", body: { parentId } });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  return {
+    tree,
+    loading,
+    error,
+    refresh,
+    createDocument,
+    createFolder,
+    renameDocument,
+    deleteDocument,
+    moveDocument,
+    renameFolder,
+    deleteFolder,
+    moveFolder,
+  };
+}

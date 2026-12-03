@@ -1,0 +1,392 @@
+import { test, expect } from "@playwright/test";
+import {
+  PASSWORD,
+  createDocument,
+  createFolder,
+  editorContent,
+  focusEditorEnd,
+  insertEditorText,
+  openRowMenu,
+  register,
+  signIn,
+  signOut,
+  typeEditorLines,
+  uniqueName,
+  waitForEditorText,
+} from "./helpers.js";
+
+test.describe("accounts", () => {
+  test("registers, persists the session, signs out and back in, and rejects a bad password", async ({
+    page,
+  }) => {
+    const username = uniqueName("e2e_auth_");
+
+    await register(page, username);
+    await expect(page.locator(".sidebar-username")).toHaveText(username);
+    await expect(page.getByRole("button", { name: `Account menu for ${username}` })).toBeVisible();
+
+    // Session survives a full reload.
+    await page.reload();
+    await expect(page.locator(".sidebar-username")).toHaveText(username, { timeout: 15_000 });
+    await expect(page.locator(".app-shell")).toBeVisible();
+
+    await signOut(page, username);
+
+    await page.getByLabel("Username").fill(username);
+    await page.getByLabel("Password", { exact: true }).fill("not-the-password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.getByRole("alert").filter({ hasText: /incorrect username or password/i })).toBeVisible();
+
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page.locator(".sidebar-username")).toHaveText(username, { timeout: 15_000 });
+  });
+});
+
+test.describe("workspace tree", () => {
+  test("creates a blank document with empty content", async ({ page }) => {
+    const username = uniqueName("e2e_blank_");
+    await register(page, username);
+    await page.locator(".sidebar").getByRole("button", { name: "New document", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "New document" });
+    await dialog.getByRole("button", { name: "Create document" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator(".doc-title")).toHaveValue("Untitled document");
+    await expect(page.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+    const content = await page.evaluate(() => {
+      const clone = document.querySelector(".editor-host .cm-content").cloneNode(true);
+      clone.querySelectorAll(".cm-placeholder").forEach((node) => node.remove());
+      return clone.textContent;
+    });
+    expect(content).toBe("");
+  });
+
+  test("creates, renames, moves and deletes folders and documents", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_tree_");
+    const folder = uniqueName("Folder ");
+    const document = uniqueName("Doc ");
+    const renamed = `${document} renamed`;
+
+    await register(page, username);
+    await createFolder(page, folder);
+    await createDocument(page, document);
+
+    // Rename the active document from the sidebar menu.
+    await openRowMenu(page, document);
+    await page.getByRole("menuitem", { name: "Rename" }).click();
+    const renameDialog = page.getByRole("dialog", { name: "Rename document" });
+    await renameDialog.getByLabel("Title").fill(renamed);
+    await renameDialog.getByRole("button", { name: "Save changes" }).click();
+    await expect(renameDialog).toBeHidden();
+    await expect(page.locator(".doc-title")).toHaveValue(renamed);
+    await expect(page.locator(".sidebar").getByText(renamed, { exact: true })).toBeVisible();
+
+    // Move it into the folder; the folder auto-expands.
+    await openRowMenu(page, renamed);
+    await page.getByRole("menuitem", { name: /Move to/ }).click();
+    const moveDialog = page.getByRole("dialog", { name: "Move document" });
+    await moveDialog.getByRole("radio", { name: folder }).click();
+    await moveDialog.getByRole("button", { name: "Move", exact: true }).click();
+    await expect(moveDialog).toBeHidden();
+
+    // Reopening the dialog focuses the already-checked destination, and one Tab reaches Cancel.
+    await openRowMenu(page, renamed);
+    await page.getByRole("menuitem", { name: /Move to/ }).click();
+    const moveAgain = page.getByRole("dialog", { name: "Move document" });
+    const checkedDestination = moveAgain.getByRole("radio", { name: folder });
+    await expect(checkedDestination).toBeChecked();
+    await expect(checkedDestination).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(moveAgain.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await moveAgain.getByRole("button", { name: "Cancel" }).click();
+
+    const sidebar = page.locator(".sidebar");
+    await expect(sidebar.getByText(renamed, { exact: true })).toBeVisible();
+    // Collapsing the folder hides its child document, proving the move.
+    await sidebar.getByRole("button", { name: folder, exact: true }).click();
+    await expect(sidebar.getByText(renamed, { exact: true })).toBeHidden();
+    await sidebar.getByRole("button", { name: folder, exact: true }).click();
+    await expect(sidebar.getByText(renamed, { exact: true })).toBeVisible();
+
+    // Create a second document inside the folder from its row menu.
+    const nested = uniqueName("Inside ");
+    await openRowMenu(page, folder);
+    await page.getByRole("menuitem", { name: "New document here" }).click();
+    const createDialog = page.getByRole("dialog", { name: "New document" });
+    await createDialog.getByLabel("Title").fill(nested);
+    await createDialog.getByRole("button", { name: "Create document" }).click();
+    await expect(createDialog).toBeHidden();
+    await expect(page.locator(".doc-title")).toHaveValue(nested);
+    await expect(sidebar.getByText(nested, { exact: true })).toBeVisible();
+
+    // Delete the nested document.
+    await openRowMenu(page, nested);
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    const deleteDoc = page.getByRole("dialog", { name: "Delete document" });
+    await deleteDoc.getByRole("button", { name: "Delete document" }).click();
+    await expect(deleteDoc).toBeHidden();
+    await expect(sidebar.getByText(nested, { exact: true })).toBeHidden();
+
+    // Delete the folder, which also removes the moved document.
+    await openRowMenu(page, folder);
+    await page.getByRole("menuitem", { name: "Delete folder" }).click();
+    const deleteFolder = page.getByRole("dialog", { name: "Delete folder" });
+    await expect(deleteFolder).toContainText("also deletes its subfolders");
+    await deleteFolder.getByRole("button", { name: "Delete folder" }).click();
+    await expect(deleteFolder).toBeHidden();
+    await expect(sidebar.getByText(folder, { exact: true })).toBeHidden();
+    await expect(sidebar.getByText(renamed, { exact: true })).toBeHidden();
+  });
+});
+
+test.describe("collaboration", () => {
+  test("two accounts see each other's edits, names and cursors", async ({ browser }) => {
+    test.setTimeout(150_000);
+    const aliceName = uniqueName("e2e_alice_");
+    const bobName = uniqueName("e2e_bob_");
+    const docTitle = uniqueName("Live doc ");
+    const firstLine = "Alice wrote this opening line.";
+    const secondLine = "Bob replied while Alice was watching.";
+
+    const aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+
+    try {
+      await register(alice, aliceName);
+      await createDocument(alice, docTitle);
+      await typeEditorLines(alice, [firstLine]);
+
+      await register(bob, bobName);
+
+      // The sidebar polls for shared workspace changes; the new doc should appear on its own.
+      const bobSidebar = bob.locator(".sidebar");
+      const row = bobSidebar.getByText(docTitle, { exact: true });
+      await expect(row).toBeVisible({ timeout: 25_000 });
+      await row.click();
+
+      await waitForEditorText(bob, firstLine);
+
+      // Bob adds a line; Alice receives it without a reload.
+      await focusEditorEnd(bob);
+      await bob.keyboard.type(secondLine);
+      await waitForEditorText(alice, secondLine);
+
+      // Presence: Alice sees two editors, Bob's avatar, and a named caret.
+      await expect(alice.locator(".presence-text")).toHaveText("2 editing", { timeout: 15_000 });
+      await expect(alice.locator(`.avatar[title^="${bobName}"]`)).toBeVisible();
+      const caret = alice.locator(".cm-ySelectionInfo").filter({ hasText: bobName });
+      await expect(caret.first()).toBeVisible({ timeout: 15_000 });
+
+      // Rename reaches Bob's sidebar through the workspace poll.
+      const renamed = `${docTitle} renamed`;
+      await alice.locator(".doc-title").fill(renamed);
+      await alice.locator(".doc-title").press("Enter");
+      await expect(
+        bob.locator(".sidebar").getByText(renamed, { exact: true }),
+      ).toBeVisible({ timeout: 25_000 });
+
+      // Reloading keeps the active document and the merged content.
+      await alice.reload();
+      await expect(alice.locator(".doc-title")).toHaveValue(renamed, { timeout: 15_000 });
+      await waitForEditorText(alice, secondLine);
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
+  });
+});
+
+test.describe("markdown editor", () => {
+  test("renders Markdown in place and keeps it editable", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_md_");
+    const title = uniqueName("Formatting ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await insertEditorText(
+      page,
+      [
+        "",
+        "## Details",
+        "",
+        "A paragraph with **bold**, *italic*, `code`, and a [link](https://commonmark.org).",
+        "",
+        "- First bullet",
+        "- [x] Finished task",
+        "- [ ] Open task",
+        "",
+        "```js",
+        "const answer = 42;",
+        "```",
+        "",
+        "| Name | Value |",
+        "| --- | --- |",
+        "| Rows | 2 |",
+        "",
+        "The end.",
+      ].join("\n"),
+    );
+
+    // There is no separate source/preview mode any more.
+    await expect(page.locator(".view-switch")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /view$/ })).toHaveCount(0);
+
+    // Blur the editor: a rendered document hides all but the active line's markers.
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.waitForTimeout(400);
+
+    const heading = page.locator(".cm-md-h1").filter({ hasText: title });
+    await expect(heading).toBeVisible();
+    await expect(heading).not.toContainText("#");
+    const subheading = page.locator(".cm-md-h2").filter({ hasText: "Details" });
+    await expect(subheading).toBeVisible();
+    await expect(subheading).not.toContainText("##");
+
+    const paragraph = page.locator(".cm-line").filter({ hasText: "A paragraph with bold" });
+    await expect(paragraph).toContainText("A paragraph with bold");
+    await expect(paragraph).not.toContainText("**");
+    await expect(paragraph).not.toContainText("https://");
+    await expect(paragraph.locator(".cm-md-inline-code")).toHaveText("code");
+    await expect(paragraph.locator(".cm-md-link")).toHaveText("link");
+
+    await expect(page.locator(".cm-md-bullet")).toHaveCount(1);
+    const boxes = page.locator(".cm-md-task-box");
+    await expect(boxes).toHaveCount(2);
+    await expect(boxes.nth(0)).toBeChecked();
+    await expect(boxes.nth(1)).not.toBeChecked();
+
+    // Clicking a checkbox edits the markdown underneath.
+    await boxes.nth(1).click();
+    await expect(page.locator(".cm-md-task-box").nth(1)).toBeChecked();
+
+    await expect(page.locator(".cm-md-codeblock")).toHaveCount(3);
+    await expect(page.locator(".cm-md-codeblock").filter({ hasText: "const answer = 42;" })).toBeVisible();
+    await expect(page.locator(".cm-md-code-info")).toHaveText("js");
+
+    // Tables render as a table until you click them, then the source is editable.
+    const tableWidget = page.locator(".cm-md-table-widget");
+    await expect(tableWidget).toContainText("Name");
+    await expect(tableWidget).toContainText("Rows");
+    await expect(tableWidget).toContainText("2");
+    await tableWidget.click();
+    await expect(page.locator(".cm-md-table-widget")).toHaveCount(0);
+    await expect(page.locator(".editor-host .cm-content")).toContainText("| Name | Value |");
+    await page.locator(".cm-md-h2").click();
+    await expect(page.locator(".cm-md-table-widget")).toHaveCount(1);
+
+    // Block markers stay hidden while editing. The line start reveals them so
+    // heading levels and list markers remain editable.
+    const activeHeading = page.locator(".cm-md-h2").filter({ hasText: "Details" });
+    await activeHeading.click();
+    await expect(activeHeading).not.toContainText("##");
+    await page.keyboard.press("Home");
+    await expect(activeHeading.locator(".cm-md-mark").first()).toBeVisible();
+    await expect(activeHeading).toContainText("##");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" updated");
+    await expect(activeHeading).toContainText("Details updated");
+    await expect(activeHeading).not.toContainText("##");
+    await page.locator(".cm-line").filter({ hasText: "The end." }).click();
+    await expect(activeHeading).toContainText("Details updated");
+    await expect(activeHeading).not.toContainText("##");
+
+    // Dark mode and contrast still work in the rendered editor.
+    await page.locator(".sidebar").getByRole("button", { name: "Switch to dark theme" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    const darkContrast = await page.evaluate(() => {
+      const luminance = (rgb) => {
+        const channels = rgb
+          .match(/[\d.]+/g)
+          .slice(0, 3)
+          .map((value) => {
+            const channel = Number(value) / 255;
+            return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+          });
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+      };
+      const ratio = (a, b) => {
+        const first = luminance(a);
+        const second = luminance(b);
+        return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+      };
+      const link = document.querySelector(".cm-md-link");
+      const background = getComputedStyle(document.body).backgroundColor;
+      return {
+        contrast: ratio(getComputedStyle(link).color, background),
+        syntaxLink: getComputedStyle(document.documentElement)
+          .getPropertyValue("--syntax-link")
+          .trim(),
+      };
+    });
+    expect(darkContrast.syntaxLink).toBe("#e0a378");
+    expect(darkContrast.contrast).toBeGreaterThanOrEqual(4.5);
+
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark", { timeout: 15_000 });
+    await expect(page.locator(".doc-title")).toHaveValue(title, { timeout: 15_000 });
+    await expect(page.locator(".cm-md-h1").filter({ hasText: title })).not.toContainText("#");
+  });
+});
+
+test.describe("responsive layout", () => {
+  test("works at 360px without overflow and the sidebar behaves as a drawer", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_mobile_");
+    const title = uniqueName("Phone note ");
+    await page.setViewportSize({ width: 360, height: 740 });
+
+    await page.goto("/");
+    await expect(page.getByRole("tab", { name: "Create account" })).toBeVisible();
+    const authOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(authOverflow).toBeLessThanOrEqual(1);
+
+    await page.getByRole("tab", { name: "Create account" }).click();
+    await page.getByLabel("Username").fill(username);
+    await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+    await page.getByLabel("Confirm password").fill(PASSWORD);
+    await page.getByRole("button", { name: "Create account", exact: true }).click();
+    await expect(page.locator(".app-shell")).toBeVisible({ timeout: 20_000 });
+    const sidebar = page.locator(".sidebar");
+    const openSidebar = page.getByRole("button", { name: "Open sidebar" });
+    if (await openSidebar.isVisible().catch(() => false)) await openSidebar.click();
+    await expect(sidebar).toBeVisible();
+    await createDocument(page, title);
+    await expect(page.locator(".editor-pane")).toBeVisible();
+    await typeEditorLines(page, ["A short note written on a phone."]);
+
+    const editorOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(editorOverflow).toBeLessThanOrEqual(1);
+
+    // Drawer opens with focus inside, traps Tab, and Escape returns focus to the toggle.
+    const openToggle = page.getByRole("button", { name: "Open sidebar" });
+    await openToggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(sidebar).toBeVisible();
+    await expect(sidebar.getByRole("button", { name: "Close sidebar" }).last()).toBeFocused();
+    await expect(page.locator(".app-main")).toHaveAttribute("inert", "");
+    await page.keyboard.press("Tab");
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector(".sidebar")?.contains(document.activeElement)))
+      .toBe(true);
+    await expect(sidebar.getByText(title, { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sidebar).toBeHidden();
+    await expect(page.locator(".app-main")).not.toHaveAttribute("inert", "");
+    await expect(openToggle).toBeFocused();
+
+    // Markdown is rendered inline on a narrow screen too, with no preview mode.
+    await expect(page.locator(".view-switch")).toHaveCount(0);
+    const heading = page.locator(".cm-md-h1").filter({ hasText: title });
+    await expect(heading).toBeVisible();
+    await expect(heading).not.toContainText("#");
+  });
+});

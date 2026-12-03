@@ -1,0 +1,111 @@
+# Margin
+
+A calm, collaborative markdown editor. Shared documents, nested folders, and live cursors that
+show exactly who is writing where.
+
+![Two people editing the same document, with Bob's named cursor visible](docs/screenshot-collaboration.png)
+
+## What it does
+
+- **Accounts** — register or sign in with a username and password. Sessions are httpOnly cookies.
+- **Shared workspace** — every member sees the same folders and documents.
+- **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
+  nesting with cycle protection.
+- **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
+  server-side and survive reconnects.
+- **Live presence** — teammate avatars, usernames, colored selections, and a named caret at every
+  remote cursor.
+- **Rendered markdown** — headings, emphasis, links, lists, tasks, tables, images and code render in
+  place. No preview pane; the rendered document is the editor.
+- **Light and dark** — warm paper theme in both, follows the system by default with a manual toggle.
+
+### Rendering model
+
+There is one editing surface. Markdown blocks render inline while you write. Inline formatting
+markers appear only on the line being edited; block markers (headings, lists, quotes, code fences)
+appear only when the caret is at the start of that line. Tables appear as real tables; click one to
+edit its Markdown source, then click outside to render it again. No Write/Split/Preview switch.
+
+## Quick start
+
+Requires Node 22.5+ (built-in `node:sqlite`; developed on Node 26).
+
+```bash
+npm install
+npm run dev
+```
+
+Open http://localhost:5173. A demo workspace is seeded on first boot:
+
+| Username | Password     |
+| -------- | ------------ |
+| `alice`  | `margin1234` |
+| `bob`    | `margin1234` |
+
+Sign in as Alice in one browser and Bob in another (or a private window) and open the same
+document. Both cursors and usernames are visible while typing.
+
+| Rendered editor | Dark |
+| --- | --- |
+| ![Rendered markdown editor](docs/screenshot-light.png) | ![Dark mode](docs/screenshot-dark.png) |
+
+The sign-in screen is at [`docs/screenshot-auth.png`](docs/screenshot-auth.png); the phone layout is
+at [`docs/screenshot-mobile.png`](docs/screenshot-mobile.png). A longer rendered document with lists, tasks and code is at
+[`docs/screenshot-markdown.png`](docs/screenshot-markdown.png), and the rendered table view is at
+[`docs/screenshot-table.png`](docs/screenshot-table.png).
+
+## Production
+
+```bash
+npm run build
+npm start
+```
+
+The Express server serves the built client from `dist/` on port 3005.
+
+## Configuration
+
+Copy `.env.example` to `.env` if you want to change the defaults. The server reads:
+
+| Variable        | Default | Purpose                                             |
+| --------------- | ------- | --------------------------------------------------- |
+| `PORT`          | `3005`  | API/WebSocket port                                  |
+| `HOST`          | `0.0.0.0` | Bind address                                      |
+| `DATA_DIR`      | `.data` | SQLite database and Yjs document state              |
+| `SEED_DEMO`     | `true`  | Seed alice/bob and sample docs on a fresh database  |
+| `COOKIE_SECURE` | `false` | Set the `Secure` cookie flag when serving over HTTPS |
+
+## Tests
+
+```bash
+npm run test:api   # API + auth + persistence tests (node:test)
+npm run test:e2e   # Playwright: two-user editing, rendered markdown, folders, layout
+```
+
+The end-to-end suite starts the dev servers itself. Install Chromium once with
+`npx playwright install chromium` if needed.
+
+## Architecture
+
+```
+server/            Express 5 API, SQLite, Yjs WebSocket server, seeding
+client/src/
+  pages/           Sign in / register
+  components/      Sidebar tree, dialogs, empty state, icons
+  editor/          CodeMirror + Yjs binding, inline markdown renderer, presence
+  hooks/           Workspace tree loading and mutations
+  styles/          Design tokens and shared primitives
+tests/             API and Playwright tests
+```
+
+Collaboration uses the standard `y-websocket` v3 protocol. The shared text is a `Y.Text` named
+`content`; awareness carries `{ id, username, color }` so `y-codemirror.next` can render named
+remote carets. Each document's encoded CRDT state is stored at `DATA_DIR/docs/<id>.bin`, debounced
+on edits and flushed when the last editor disconnects. SQLite holds users, sessions, folders, and
+document metadata.
+
+## Notes
+
+- The workspace is intentionally shared by all accounts; there is no per-document sharing UI yet.
+- Passwords are hashed with scrypt and a per-user salt. Sessions expire after 30 days.
+- Markdown renders inside the editor itself. Raw HTML is shown as text, never executed.

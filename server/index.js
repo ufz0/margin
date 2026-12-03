@@ -1,0 +1,189 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import cookieParser from "cookie-parser";
+import express from "express";
+import { attachUser, authRouter } from "./auth.js";
+import { attachCollab, closeCollab } from "./collab.js";
+import {
+  DATA_DIR,
+  DIST_DIR,
+  HOST,
+  IS_PRODUCTION,
+  PORT,
+  SEED_DEMO,
+} from "./config.js";
+import { closeDb, getDb } from "./db.js";
+import { HttpError } from "./errors.js";
+import { seedDemoData } from "./seed.js";
+import { workspaceRouter } from "./workspace.js";
+
+const app = express();
+app.disable("x-powered-by");
+app.use(express.json({ limit: "1mb" }));
+app.use(cookieParser());
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  next();
+});
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.use("/api", attachUser);
+app.use("/api/auth", authRouter);
+app.use("/api", workspaceRouter);
+
+// Unknown API routes stay JSON, including when the caller is not signed in.
+app.use("/api", (_req, res) => {
+  res.status(404).json({ error: "Not found" });
+});
+
+if (IS_PRODUCTION) {
+  const indexHtml = path.join(DIST_DIR, "index.html");
+  app.use(express.static(DIST_DIR, { index: false }));
+
+  if (fs.existsSync(indexHtml)) {
+    app.use((req, res, next) => {
+      if (req.method !== "GET" && req.method !== "HEAD") return next();
+      if (req.path === "/api" || req.path.startsWith("/api/")) return next();
+      if (req.path === "/collab" || req.path.startsWith("/collab/")) return next();
+      if (path.extname(req.path)) return next();
+      res.sendFile(indexHtml, (error) => {
+        if (error) next(error);
+      });
+    });
+  }
+}
+
+app.use((_req, res) => {
+  res.status(404).json({ error: "Not found" });
+});
+
+app.use((error, _req, res, _next) => {
+  if (res.headersSent) {
+    res.end();
+    return;
+  }
+
+  let status = 500;
+  let message = "Something went wrong.";
+
+  if (error instanceof HttpError) {
+    status = error.status;
+    message = error.message;
+  } else if (error.type === "entity.parse.failed") {
+    status = 400;
+    message = "Invalid JSON body.";
+  } else if (error.type === "entity.too.large") {
+    status = 413;
+    message = "Request body is too large.";
+  } else if (error.type === "entity.unsupported") {
+    status = 415;
+    message = "Unsupported request body.";
+  } else if (error.status >= 400 && error.status < 500) {
+    status = error.status;
+    message = error.status === 404 ? "Not found" : "Bad request.";
+  }
+
+  if (status >= 500) {
+    console.error("[api]", error);
+  }
+
+  res.status(status).json({ error: message });
+});
+
+const server = http.createServer(app);
+attachCollab(server);
+
+async function start() {
+  getDb();
+  if (SEED_DEMO) {
+    const result = await seedDemoData();
+    if (result.seeded) {
+      console.log(
+        `Seeded demo workspace: ${result.users} users, ${result.folders} folders, ${result.documents} documents.`,
+      );
+    }
+  }
+
+  await new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(PORT, HOST);
+  });
+
+  console.log(`Margin API listening on http://${HOST}:${PORT}`);
+  console.log(`Data directory: ${DATA_DIR}`);
+}
+
+let shuttingDown = false;
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  const forceExit = setTimeout(() => {
+    console.error("[server] Forced shutdown after timeout");
+    process.exit(1);
+  }, 10_000);
+  forceExit.unref();
+
+  console.log(`\n[server] ${signal} received, shutting down...`);
+
+  try {
+    await closeCollab();
+  } catch (error) {
+    console.error(`[server] Error closing collaboration server: ${error.message}`);
+  }
+
+  try {
+    await new Promise((resolve) => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        server.closeAllConnections?.();
+        finish();
+      }, 2_000);
+      timer.unref?.();
+
+      server.close(finish);
+      server.closeIdleConnections?.();
+    });
+  } catch (error) {
+    console.error(`[server] Error closing HTTP server: ${error.message}`);
+  }
+
+  closeDb();
+  clearTimeout(forceExit);
+  process.exit(0);
+}
+
+process.on("SIGINT", () => {
+  void shutdown("SIGINT");
+});
+process.on("SIGTERM", () => {
+  void shutdown("SIGTERM");
+});
+
+try {
+  await start();
+} catch (error) {
+  console.error(`[server] Could not start: ${error.stack || error.message}`);
+  closeDb();
+  process.exit(1);
+}

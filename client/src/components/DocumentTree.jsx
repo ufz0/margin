@@ -1,0 +1,405 @@
+import {
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Folder,
+  FolderOpen,
+  MoreHorizontal,
+} from "./Icons.jsx";
+
+const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+function compareFolderNames(a, b) {
+  return collator.compare(String(a?.name ?? ""), String(b?.name ?? ""));
+}
+
+function compareTitles(a, b) {
+  return collator.compare(String(a?.title ?? ""), String(b?.title ?? ""));
+}
+
+function timestampOf(document) {
+  const value = document?.updatedAt;
+  if (value == null) return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function compareDocuments(a, b) {
+  const aTime = timestampOf(a);
+  const bTime = timestampOf(b);
+  if (aTime == null && bTime != null) return 1;
+  if (aTime != null && bTime == null) return -1;
+  if (aTime != null && bTime != null && aTime !== bTime) return bTime - aTime;
+  return compareTitles(a, b);
+}
+
+export function folderDisplayName(folder) {
+  return String(folder?.name ?? "").trim() || "Untitled folder";
+}
+
+export function documentDisplayTitle(document) {
+  return String(document?.title ?? "").trim() || "Untitled document";
+}
+
+/**
+ * Builds a cycle-safe folder index from the flat tree.
+ * Folders that point at a missing parent become roots; every folder in a cycle
+ * is promoted to a root so rendering can never recurse forever.
+ */
+function createFolderIndex(folders) {
+  const foldersById = new Map();
+  const list = Array.isArray(folders) ? folders : [];
+
+  for (const folder of list) {
+    if (!folder || folder.id == null) continue;
+    foldersById.set(String(folder.id), folder);
+  }
+
+  const parentById = new Map();
+  for (const [id, folder] of foldersById) {
+    const parentId = folder.parentId == null ? null : String(folder.parentId);
+    parentById.set(id, parentId && foldersById.has(parentId) ? parentId : null);
+  }
+
+  // A folder is in a cycle only when walking its parent chain returns to itself.
+  const inCycle = new Set();
+  for (const id of foldersById.keys()) {
+    const seen = new Set([id]);
+    let cursor = parentById.get(id);
+    while (cursor) {
+      if (cursor === id) {
+        inCycle.add(id);
+        break;
+      }
+      if (seen.has(cursor)) break;
+      seen.add(cursor);
+      cursor = parentById.get(cursor) ?? null;
+    }
+  }
+
+  const childrenByFolder = new Map();
+  const rootFolders = [];
+  for (const id of foldersById.keys()) childrenByFolder.set(id, []);
+
+  for (const [id, folder] of foldersById) {
+    const parentId = inCycle.has(id) ? null : parentById.get(id);
+    const effectiveParent =
+      parentId && parentId !== id && childrenByFolder.has(parentId) ? parentId : null;
+    parentById.set(id, effectiveParent);
+
+    if (effectiveParent) childrenByFolder.get(effectiveParent).push(folder);
+    else rootFolders.push(folder);
+  }
+
+  rootFolders.sort(compareFolderNames);
+  for (const children of childrenByFolder.values()) children.sort(compareFolderNames);
+
+  return { foldersById, parentById, childrenByFolder, rootFolders };
+}
+
+function createDocumentIndex(documents, foldersById) {
+  const rootDocuments = [];
+  const documentsByFolder = new Map();
+  for (const id of foldersById.keys()) documentsByFolder.set(id, []);
+
+  for (const document of Array.isArray(documents) ? documents : []) {
+    if (!document) continue;
+    const rawFolderId = document.folderId == null ? null : String(document.folderId);
+    const folderId = rawFolderId && foldersById.has(rawFolderId) ? rawFolderId : null;
+    if (folderId) documentsByFolder.get(folderId).push(document);
+    else rootDocuments.push(document);
+  }
+
+  rootDocuments.sort(compareDocuments);
+  for (const list of documentsByFolder.values()) list.sort(compareDocuments);
+
+  return { rootDocuments, documentsByFolder };
+}
+
+function flattenFolderOptions(index) {
+  const options = [];
+  const visited = new Set();
+
+  const walk = (folders, depth) => {
+    for (const folder of folders) {
+      const id = String(folder.id);
+      if (visited.has(id)) continue;
+      visited.add(id);
+      options.push({ folder, depth });
+      const children = index.childrenByFolder.get(id) ?? [];
+      if (children.length) walk(children, depth + 1);
+    }
+  };
+
+  walk(index.rootFolders, 0);
+
+  // Defensive fallback for malformed data that left a folder unreachable.
+  for (const folder of index.foldersById.values()) {
+    const id = String(folder.id);
+    if (visited.has(id)) continue;
+    visited.add(id);
+    options.push({ folder, depth: 0 });
+  }
+
+  return options;
+}
+
+export function buildSidebarTree(folders, documents) {
+  const folderIndex = createFolderIndex(folders);
+  const documentIndex = createDocumentIndex(documents, folderIndex.foldersById);
+
+  return {
+    ...folderIndex,
+    ...documentIndex,
+    folderOptions: flattenFolderOptions(folderIndex),
+    folderCount: folderIndex.foldersById.size,
+    documentCount: (Array.isArray(documents) ? documents : []).filter(Boolean).length,
+  };
+}
+
+/** Includes the folder itself so an active document's containing folder opens. */
+export function getAncestorFolderIds(folderId, parentById) {
+  if (folderId == null) return [];
+  const ids = [];
+  const seen = new Set();
+  let cursor = String(folderId);
+
+  while (cursor && parentById.has(cursor)) {
+    if (seen.has(cursor)) break;
+    seen.add(cursor);
+    ids.push(cursor);
+    const parentId = parentById.get(cursor);
+    cursor = parentId == null ? null : String(parentId);
+  }
+
+  return ids;
+}
+
+export function getFolderOptions(folders) {
+  return flattenFolderOptions(createFolderIndex(folders));
+}
+
+/** Returns a folder id plus all of its effective descendants, cycle-safe. */
+export function getSubtreeIds(folders, folderId) {
+  if (folderId == null) return new Set();
+  const index = createFolderIndex(folders);
+  const seen = new Set();
+  const stack = [String(folderId)];
+
+  while (stack.length > 0) {
+    const id = stack.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const children = index.childrenByFolder.get(id) ?? [];
+    for (const child of children) stack.push(String(child.id));
+  }
+
+  return seen;
+}
+
+function FolderNode({
+  folder,
+  depth,
+  treeData,
+  expandedFolders,
+  activeDocumentId,
+  menuOpenKey,
+  onToggleFolder,
+  onOpenDocument,
+  onOpenRowMenu,
+}) {
+  const id = String(folder.id);
+  const name = folderDisplayName(folder);
+  const expanded = expandedFolders.has(id);
+  const childFolders = treeData.childrenByFolder.get(id) ?? [];
+  const childDocuments = treeData.documentsByFolder.get(id) ?? [];
+  const hasContents = childFolders.length > 0 || childDocuments.length > 0;
+  const groupId = `sidebar-folder-children-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+  const indent = Math.min(depth, 6) * 14;
+  const menuKey = `folder:${id}`;
+
+  return (
+    <li className="tree-item">
+      <div
+        className={`tree-row tree-folder${menuOpenKey === menuKey ? " is-menu-open" : ""}`}
+        style={{ "--tree-indent": `${indent}px` }}
+      >
+        <button
+          type="button"
+          className="tree-row-main"
+          onClick={() => onToggleFolder(folder.id)}
+          aria-expanded={expanded}
+          aria-controls={hasContents ? groupId : undefined}
+          title={name}
+        >
+          <span className="tree-chevron" aria-hidden="true">
+            {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </span>
+          <span className="tree-icon" aria-hidden="true">
+            {expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
+          </span>
+          <span className="tree-label">{name}</span>
+        </button>
+        <button
+          type="button"
+          className="tree-row-more icon-btn sm"
+          onClick={(event) => onOpenRowMenu(event, { kind: "folder", item: folder })}
+          aria-label={`More actions for ${name}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpenKey === menuKey}
+          title="More actions"
+        >
+          <MoreHorizontal size={16} />
+        </button>
+      </div>
+
+      {expanded && hasContents ? (
+        <ul className="tree-list tree-children" id={groupId}>
+          {childFolders.map((child) => (
+            <FolderNode
+              key={child.id}
+              folder={child}
+              depth={depth + 1}
+              treeData={treeData}
+              expandedFolders={expandedFolders}
+              activeDocumentId={activeDocumentId}
+              menuOpenKey={menuOpenKey}
+              onToggleFolder={onToggleFolder}
+              onOpenDocument={onOpenDocument}
+              onOpenRowMenu={onOpenRowMenu}
+            />
+          ))}
+          {childDocuments.map((document) => (
+            <DocumentRow
+              key={document.id}
+              document={document}
+              depth={depth + 1}
+              activeDocumentId={activeDocumentId}
+              menuOpenKey={menuOpenKey}
+              onOpenDocument={onOpenDocument}
+              onOpenRowMenu={onOpenRowMenu}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+function DocumentRow({
+  document,
+  depth,
+  activeDocumentId,
+  menuOpenKey,
+  onOpenDocument,
+  onOpenRowMenu,
+}) {
+  const id = String(document.id);
+  const title = documentDisplayTitle(document);
+  const active = activeDocumentId != null && String(activeDocumentId) === id;
+  const indent = Math.min(depth, 6) * 14;
+  const menuKey = `document:${id}`;
+
+  return (
+    <li className="tree-item">
+      <div
+        className={`tree-row tree-doc${active ? " is-active" : ""}${
+          menuOpenKey === menuKey ? " is-menu-open" : ""
+        }`}
+        style={{ "--tree-indent": `${indent}px` }}
+      >
+        <button
+          type="button"
+          className="tree-row-main"
+          onClick={() => onOpenDocument(document.id)}
+          aria-current={active ? "page" : undefined}
+          title={title}
+        >
+          <span className="tree-chevron-spacer" aria-hidden="true" />
+          <span className="tree-icon" aria-hidden="true">
+            <FileText size={16} />
+          </span>
+          <span className="tree-label">{title}</span>
+        </button>
+        <button
+          type="button"
+          className="tree-row-more icon-btn sm"
+          onClick={(event) => onOpenRowMenu(event, { kind: "document", item: document })}
+          aria-label={`More actions for ${title}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpenKey === menuKey}
+          title="More actions"
+        >
+          <MoreHorizontal size={16} />
+        </button>
+      </div>
+    </li>
+  );
+}
+
+export default function DocumentTree({
+  treeData,
+  activeDocumentId,
+  expandedFolders,
+  menuOpenKey,
+  onToggleFolder,
+  onOpenDocument,
+  onOpenRowMenu,
+  onRequestCreateDocument,
+}) {
+  const emptyTree = treeData.folderCount === 0 && treeData.documentCount === 0;
+
+  return (
+    <div className="sidebar-tree">
+      {treeData.rootFolders.length > 0 ? (
+        <ul className="tree-list">
+          {treeData.rootFolders.map((folder) => (
+            <FolderNode
+              key={folder.id}
+              folder={folder}
+              depth={0}
+              treeData={treeData}
+              expandedFolders={expandedFolders}
+              activeDocumentId={activeDocumentId}
+              menuOpenKey={menuOpenKey}
+              onToggleFolder={onToggleFolder}
+              onOpenDocument={onOpenDocument}
+              onOpenRowMenu={onOpenRowMenu}
+            />
+          ))}
+        </ul>
+      ) : null}
+
+      {treeData.rootDocuments.length > 0 ? (
+        <ul className="tree-list tree-root-documents">
+          {treeData.rootDocuments.map((document) => (
+            <DocumentRow
+              key={document.id}
+              document={document}
+              depth={0}
+              activeDocumentId={activeDocumentId}
+              menuOpenKey={menuOpenKey}
+              onOpenDocument={onOpenDocument}
+              onOpenRowMenu={onOpenRowMenu}
+            />
+          ))}
+        </ul>
+      ) : null}
+
+      {treeData.documentCount === 0 ? (
+        <div className={`sidebar-empty${emptyTree ? "" : " sidebar-empty-inline"}`}>
+          <p className="sidebar-empty-title">No documents yet</p>
+          <p className="sidebar-empty-copy">
+            {emptyTree
+              ? "Create a document to start writing together."
+              : "This workspace has folders but no documents in them yet."}
+          </p>
+          <button type="button" className="btn secondary sm" onClick={onRequestCreateDocument}>
+            Create a document
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
