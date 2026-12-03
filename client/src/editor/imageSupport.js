@@ -1,4 +1,4 @@
-import { EditorView } from "@codemirror/view";
+import { ViewPlugin } from "@codemirror/view";
 import { uploadDocumentImage } from "../lib/api.js";
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -66,6 +66,11 @@ function droppedImages(data) {
       .map((item) => item.getAsFile())
       .filter(Boolean),
   );
+}
+
+function isFileDrag(dataTransfer) {
+  const types = dataTransfer?.types;
+  return Boolean(types && Array.from(types).includes("Files"));
 }
 
 function insertBlock(view, block) {
@@ -143,36 +148,76 @@ export function imageUploads({ documentId, onUploadChange, onError }) {
     insertBlock(view, block);
   }
 
-  return EditorView.domEventHandlers({
-    paste(event, view) {
-      const files = clipboardImages(event.clipboardData);
-      if (files.length === 0) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      void handleFiles(view, files);
-      return true;
-    },
+  const clearDropTarget = (view) => view.dom.classList.remove("is-image-drag");
 
-    drop(event, view) {
-      const files = droppedImages(event.dataTransfer);
-      if (files.length === 0) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
-      if (position != null) {
-        view.dispatch({ selection: { anchor: position } });
+  return ViewPlugin.fromClass(
+    class {
+      constructor(view) {
+        this.view = view;
+        this.onDragEnter = (event) => this.handleDragEnter(event);
+        this.onDragOver = (event) => this.handleDragOver(event);
+        this.onDragLeave = (event) => this.handleDragLeave(event);
+        this.onDrop = (event) => this.handleDrop(event);
+        this.onPaste = (event) => this.handlePaste(event);
+
+        view.dom.addEventListener("dragenter", this.onDragEnter, true);
+        view.dom.addEventListener("dragover", this.onDragOver, true);
+        view.dom.addEventListener("dragleave", this.onDragLeave, true);
+        view.dom.addEventListener("drop", this.onDrop, true);
+        view.dom.addEventListener("paste", this.onPaste, true);
       }
-      view.focus();
-      void handleFiles(view, files);
-      return true;
-    },
 
-    dragover(event) {
-      const types = event.dataTransfer?.types;
-      if (!types || !Array.from(types).includes("Files")) return false;
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-      return true;
+      destroy() {
+        const view = this.view;
+        view.dom.removeEventListener("dragenter", this.onDragEnter, true);
+        view.dom.removeEventListener("dragover", this.onDragOver, true);
+        view.dom.removeEventListener("dragleave", this.onDragLeave, true);
+        view.dom.removeEventListener("drop", this.onDrop, true);
+        view.dom.removeEventListener("paste", this.onPaste, true);
+        clearDropTarget(view);
+      }
+
+      handleDragEnter(event) {
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.view.dom.classList.add("is-image-drag");
+      }
+
+      handleDragOver(event) {
+        if (!isFileDrag(event.dataTransfer)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+        this.view.dom.classList.add("is-image-drag");
+      }
+
+      handleDragLeave(event) {
+        if (this.view.dom.contains(event.relatedTarget)) return;
+        clearDropTarget(this.view);
+      }
+
+      handleDrop(event) {
+        const files = droppedImages(event.dataTransfer);
+        clearDropTarget(this.view);
+        if (files.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const position = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
+        if (position != null) {
+          this.view.dispatch({ selection: { anchor: position } });
+        }
+        this.view.focus();
+        void handleFiles(this.view, files);
+      }
+
+      handlePaste(event) {
+        const files = clipboardImages(event.clipboardData);
+        if (files.length === 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void handleFiles(this.view, files);
+      }
     },
-  });
+  );
 }

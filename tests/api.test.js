@@ -917,6 +917,30 @@ test("document access controls trees, reads, mutations, and live collaboration",
   assert.equal((await guestClient.request(`/api/documents/${document.id}`)).status, 200);
 });
 
+test("creating a restricted document can invite existing people immediately", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "invite-owner");
+  const { client: guestClient, user: guest } = await registerUser(createClient(), "invite-guest");
+
+  const created = await ownerClient.request("/api/documents", {
+    method: "POST",
+    body: {
+      title: "Invite at creation",
+      visibility: "restricted",
+      userIds: [guest.id],
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const document = created.body.document;
+  assert.equal(document.visibility, "restricted");
+
+  const guestTree = await guestClient.request("/api/tree");
+  assert.ok(guestTree.body.documents.some((item) => item.id === document.id));
+  assert.equal((await guestClient.request(`/api/documents/${document.id}`)).status, 200);
+
+  const access = await ownerClient.request(`/api/documents/${document.id}/access`);
+  assert.deepEqual(access.body.access.userIds, [guest.id]);
+});
+
 test("folders containing documents owned by someone else are protected from deletion", async () => {
   const { client: ownerClient } = await registerUser(createClient(), "folder-owner");
   const { client: memberClient } = await registerUser(createClient(), "folder-member");

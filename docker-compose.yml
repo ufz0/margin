@@ -12,10 +12,22 @@ services:
       PORT: "3005"
       DATA_DIR: /data
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
-    ports:
-      - "${MARGIN_PORT:-3005}:3005"
+    expose:
+      - "3005"
     volumes:
       - margin-data:/data
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    image: margin-frontend:local
+    restart: unless-stopped
+    depends_on:
+      margin:
+        condition: service_healthy
+    ports:
+      - "${MARGIN_PORT:-3005}:80"
 
 volumes:
   margin-data:

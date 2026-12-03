@@ -13,8 +13,8 @@ show exactly who is writing where.
   workspace or limited to specific people.
 - **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
   nesting with cycle protection. Right-click the sidebar to create items in place.
-- **Document access** — choose “everyone” or “only people I choose” when creating a document, then
-  manage invitations from the access control in the top right.
+- **Document access** — choose “everyone” or “only people I choose” and pick the people while
+  creating a document, then adjust invitations from the access control in the top right.
 - **Markdown download** — save the current document as a `.md` file from the top bar.
 - **Images** — drop or paste an image to upload it with the document, or insert a remote image
   URL. Uploaded images are cleaned up when their Markdown reference is removed.
@@ -61,26 +61,28 @@ table view is at [`docs/screenshot-table.png`](docs/screenshot-table.png).
 
 ## Docker
 
-The included Compose setup runs the production image on port 3005. The Express server serves both
-the API/WebSocket server and the built frontend from the same container, and keeps the SQLite
-database and Yjs document state in the named `margin-data` volume.
+The included Compose setup runs two services: a production frontend served by nginx and the
+Express API/WebSocket server behind it. nginx proxies `/api` and `/collab` to the backend, so the
+whole app is available through one port (3005 by default). The SQLite database, Yjs document state
+and uploaded images live in the named `margin-data` volume.
 
 ```bash
 ./setup.sh
 ```
 
-`setup.sh` always rebuilds the image with `docker compose build --no-cache`. If the service is
-already running, it recreates the container from that fresh image; otherwise it starts it. It waits
-until both `/api/health` and the frontend HTML are reachable before returning, then prints the
-service status.
+`setup.sh` always rebuilds both images with `docker compose build --no-cache`. If the services are
+already running, it recreates the containers from the fresh images; otherwise it starts them. It
+waits until both `/api/health` and the frontend HTML are reachable before returning, then prints
+the service status.
 
-To use a different host port, set `MARGIN_PORT` in `.env` (for example `MARGIN_PORT=8080`).
-`COOKIE_SECURE=true` should be set when running behind HTTPS.
+To use a different frontend host port, set `MARGIN_PORT` in `.env` (for example
+`MARGIN_PORT=8080`). `COOKIE_SECURE=true` should be set when running behind HTTPS.
 
 ```bash
-docker compose logs -f margin   # follow logs
-docker compose down             # stop the container, keep data
-docker compose down -v          # stop and delete the data volume
+docker compose logs -f frontend  # follow frontend logs
+docker compose logs -f margin    # follow API/WebSocket logs
+docker compose down              # stop the containers, keep data
+docker compose down -v           # stop and delete the data volume
 ```
 
 ## Production without Docker

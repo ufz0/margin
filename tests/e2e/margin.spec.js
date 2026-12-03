@@ -1,4 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { test, expect } from "@playwright/test";
 import {
   PASSWORD,
@@ -18,6 +20,7 @@ import {
 
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z2S8AAAAASUVORK5CYII=";
+const TINY_GIF_BASE64 = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
 async function dispatchImageFile(page, kind) {
   return page.evaluate(
@@ -53,6 +56,26 @@ async function dispatchImageFile(page, kind) {
     },
     { base64: TINY_PNG_BASE64, eventKind: kind },
   );
+}
+
+/**
+ * Uses the real Chromium drag pipeline (not a synthetic DOM event) and drops
+ * the file on the editor's side margin, outside the CodeMirror content box.
+ */
+async function dragFileOntoEditor(page, filePath) {
+  const box = await page.locator(".editor-host .cm-editor").boundingBox();
+  if (!box) throw new Error("Editor is not visible");
+  const x = Math.round(box.x + 48);
+  const y = Math.round(box.y + 280);
+  const data = { items: [], files: [filePath], dragOperationsMask: 1 };
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send("Input.dispatchDragEvent", { type: "dragEnter", x, y, data });
+    await session.send("Input.dispatchDragEvent", { type: "dragOver", x, y, data });
+    await session.send("Input.dispatchDragEvent", { type: "drop", x, y, data });
+  } finally {
+    await session.detach();
+  }
 }
 
 test.describe("accounts", () => {
@@ -512,34 +535,52 @@ test.describe("images", () => {
     await page.waitForTimeout(300);
     await expect(renderedImages).toHaveCount(2, { timeout: 15_000 });
 
-    const dropUpload = uploadResponse();
-    await focusEditorEnd(page);
-    await dispatchImageFile(page, "drop");
-    await dropUpload;
-    await page.waitForTimeout(250);
-    await page.evaluate(() => document.activeElement?.blur());
-    await page.waitForTimeout(300);
-    await expect(renderedImages).toHaveCount(3, { timeout: 15_000 });
-
-    const sources = await renderedImages.evaluateAll((nodes) =>
-      nodes.map((node) => node.getAttribute("src")),
+    const gifPath = path.join(
+      os.tmpdir(),
+      `margin-e2e-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.gif`,
     );
-    const uploaded = sources.filter((source) =>
-      source?.startsWith("/api/documents/"),
-    );
-    expect(uploaded).toHaveLength(2);
+    await writeFile(gifPath, Buffer.from(TINY_GIF_BASE64, "base64"));
 
-    const image = await page.evaluate(async (source) => {
-      const response = await fetch(source);
-      return {
-        status: response.status,
-        type: response.headers.get("content-type") || "",
-        size: (await response.arrayBuffer()).byteLength,
-      };
-    }, uploaded[0]);
-    expect(image.status).toBe(200);
-    expect(image.type).toContain("image/png");
-    expect(image.size).toBeGreaterThan(0);
+    try {
+      const dropUpload = uploadResponse();
+      await focusEditorEnd(page);
+      await dragFileOntoEditor(page, gifPath);
+      await dropUpload;
+      await page.waitForTimeout(250);
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.waitForTimeout(300);
+      await expect(renderedImages).toHaveCount(3, { timeout: 15_000 });
+
+      const sources = await renderedImages.evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("src")),
+      );
+      const uploaded = sources.filter((source) =>
+        source?.startsWith("/api/documents/"),
+      );
+      expect(uploaded).toHaveLength(2);
+      expect(uploaded.some((source) => source.endsWith(".png"))).toBe(true);
+      expect(uploaded.some((source) => source.endsWith(".gif"))).toBe(true);
+
+      const images = await Promise.all(
+        uploaded.map((source) =>
+          page.evaluate(async (url) => {
+            const response = await fetch(url);
+            return {
+              status: response.status,
+              type: response.headers.get("content-type") || "",
+              size: (await response.arrayBuffer()).byteLength,
+            };
+          }, source),
+        ),
+      );
+      expect(images.every((image) => image.status === 200)).toBe(true);
+      expect(images.map((image) => image.type)).toEqual(
+        expect.arrayContaining(["image/png", "image/gif"]),
+      );
+      expect(images.every((image) => image.size > 0)).toBe(true);
+    } finally {
+      await rm(gifPath, { force: true });
+    }
   });
 });
 
@@ -589,7 +630,9 @@ test.describe("document tools", () => {
     ).toBeVisible();
   });
 
-  test("restricts a new document and grants access from the top right", async ({ browser }) => {
+  test("creates invite-only documents with people selected and manages them from the top right", async ({
+    browser,
+  }) => {
     test.setTimeout(120_000);
     const ownerName = uniqueName("e2e_owner_");
     const guestName = uniqueName("e2e_guest_");
@@ -602,6 +645,8 @@ test.describe("document tools", () => {
 
     try {
       await register(owner, ownerName);
+      await register(guest, guestName);
+
       await owner
         .locator(".sidebar")
         .getByRole("button", { name: "New document", exact: true })
@@ -610,31 +655,15 @@ test.describe("document tools", () => {
       const createDialog = owner.getByRole("dialog", { name: "New document" });
       await createDialog.getByLabel("Title").fill(title);
       await createDialog.getByRole("radio", { name: /Only people I choose/ }).check();
+
+      const inviteGuest = createDialog.getByRole("checkbox", {
+        name: `Invite ${guestName}`,
+      });
+      await expect(inviteGuest).toBeVisible({ timeout: 15_000 });
+      await inviteGuest.check();
       await createDialog.getByRole("button", { name: "Create document" }).click();
       await expect(owner.locator(".doc-title")).toHaveValue(title);
       await expect(owner.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
-
-      await register(guest, guestName);
-      const guestTitles = await guest.evaluate(async () => {
-        const response = await fetch("/api/tree");
-        const data = await response.json();
-        return data.documents.map((document) => document.title);
-      });
-      expect(guestTitles).not.toContain(title);
-
-      await owner.getByRole("button", { name: "Access", exact: true }).click();
-      const accessDialog = owner.getByRole("dialog", { name: "Document access" });
-      await expect(accessDialog).toBeVisible();
-      await expect(
-        accessDialog.getByRole("radio", { name: /Only people with access/ }),
-      ).toBeChecked();
-
-      const allowGuest = accessDialog.getByRole("checkbox", { name: `Allow ${guestName}` });
-      await expect(allowGuest).toBeVisible();
-      await expect(allowGuest).not.toBeChecked();
-      await allowGuest.check();
-      await accessDialog.getByRole("button", { name: "Save access" }).click();
-      await expect(accessDialog).toBeHidden();
 
       await guest.reload();
       await expect(guest.locator(".app-shell")).toBeVisible({ timeout: 20_000 });
@@ -646,6 +675,19 @@ test.describe("document tools", () => {
         guest.getByRole("button", { name: "Access", exact: true }),
       ).toHaveCount(0);
       await expect(guest.getByRole("button", { name: "Download Markdown" })).toBeVisible();
+
+      await owner.getByRole("button", { name: "Access", exact: true }).click();
+      const accessDialog = owner.getByRole("dialog", { name: "Document access" });
+      await expect(accessDialog).toBeVisible();
+      await expect(
+        accessDialog.getByRole("radio", { name: /Only people with access/ }),
+      ).toBeChecked();
+      await expect(accessDialog.getByText("Invite people")).toBeVisible();
+      await expect(
+        accessDialog.getByRole("checkbox", { name: `Allow ${guestName}` }),
+      ).toBeChecked();
+      await accessDialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(accessDialog).toBeHidden();
     } finally {
       await ownerContext.close();
       await guestContext.close();

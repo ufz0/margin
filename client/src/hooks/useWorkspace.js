@@ -85,6 +85,7 @@ export function useWorkspace(enabled) {
           title,
           folderId,
           ...(options.visibility ? { visibility: options.visibility } : {}),
+          ...(options.userIds?.length ? { userIds: options.userIds } : {}),
         },
       });
       await refresh();

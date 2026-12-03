@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 SERVICE="margin"
+FRONTEND_SERVICE="frontend"
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Docker is required but was not found in PATH." >&2
@@ -30,19 +31,19 @@ if "${COMPOSE[@]}" ps --status running --services 2>/dev/null | grep -qx "$SERVI
 fi
 
 if [[ "$WAS_RUNNING" -eq 1 ]]; then
-  echo "Margin is already running. Rebuilding the image without cache and restarting it..."
+  echo "Margin is already running. Rebuilding the backend and frontend images without cache..."
 else
-  echo "Starting Margin. Building the image without cache..."
+  echo "Starting Margin. Building the backend and frontend images without cache..."
 fi
 
 # Always rebuild from scratch so no previous layer is reused.
-"${COMPOSE[@]}" build --no-cache "$SERVICE"
+"${COMPOSE[@]}" build --no-cache
 
-# Recreate the container so the running service picks up the fresh image.
-"${COMPOSE[@]}" up -d --force-recreate --remove-orphans "$SERVICE"
+# Recreate the containers so the running stack picks up the fresh images.
+"${COMPOSE[@]}" up -d --force-recreate --remove-orphans
 
 if command -v curl >/dev/null 2>&1; then
-  MAPPING="$("${COMPOSE[@]}" port "$SERVICE" 3005 2>/dev/null | tail -n 1 || true)"
+  MAPPING="$("${COMPOSE[@]}" port "$FRONTEND_SERVICE" 80 2>/dev/null | tail -n 1 || true)"
   HOST_PORT="${MAPPING##*:}"
   if [[ -z "$HOST_PORT" || ! "$HOST_PORT" =~ ^[0-9]+$ ]]; then
     HOST_PORT="${MARGIN_PORT:-3005}"
@@ -60,11 +61,11 @@ if command -v curl >/dev/null 2>&1; then
 
   if [[ "$READY" -ne 1 ]]; then
     echo "Margin did not become healthy with the web client. Recent logs:" >&2
-    "${COMPOSE[@]}" logs --tail=80 "$SERVICE" >&2 || true
+    "${COMPOSE[@]}" logs --tail=80 "$SERVICE" "$FRONTEND_SERVICE" >&2 || true
     exit 1
   fi
 
-  echo "Margin web client and API are running at http://localhost:${HOST_PORT}"
+  echo "Margin frontend and API are running at http://localhost:${HOST_PORT}"
 else
   echo "Margin is starting. Health check skipped because curl is not installed."
 fi

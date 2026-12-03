@@ -109,11 +109,18 @@
 }
 
 .access-people-label {
-  margin-bottom: 7px;
+  margin-bottom: 2px;
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.01em;
+}
+
+.access-people-hint {
+  margin-bottom: 7px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .access-people {

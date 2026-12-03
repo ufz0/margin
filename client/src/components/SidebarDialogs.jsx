@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { api } from "../lib/api";
 import { AlertCircle, Folder, Loader, Lock, Users } from "./Icons.jsx";
 import {
   folderDisplayName,
@@ -16,6 +17,14 @@ function quote(value) {
 function errorMessage(error) {
   if (error && typeof error.message === "string" && error.message.trim()) return error.message;
   return "Something went wrong. Try again.";
+}
+
+function initialsFor(name) {
+  const clean = String(name || "").trim();
+  if (!clean) return "?";
+  const parts = clean.split(/[\s._-]+/).filter(Boolean);
+  if (parts.length > 1) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  return clean.slice(0, 2).toUpperCase();
 }
 
 function getCopy(dialog) {
@@ -113,6 +122,7 @@ function initialDestination(dialog, folderOptions) {
 export default function SidebarDialogs({
   dialog,
   folders,
+  currentUser,
   onCancel,
   onCreateDocument,
   onCreateFolder,
@@ -144,6 +154,11 @@ export default function SidebarDialogs({
   );
   const [destination, setDestination] = useState(() => initialDestination(dialog, folderOptions));
   const [visibility, setVisibility] = useState("workspace");
+  const [people, setPeople] = useState([]);
+  const [peopleLoaded, setPeopleLoaded] = useState(false);
+  const [peopleLoading, setPeopleLoading] = useState(false);
+  const [peopleError, setPeopleError] = useState("");
+  const [invitedIds, setInvitedIds] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -161,6 +176,46 @@ export default function SidebarDialogs({
     target.focus();
     if (target instanceof HTMLInputElement && target.type === "text") target.select();
   }, []);
+
+  useEffect(() => {
+    if (dialog.type !== "create-document" || visibility !== "restricted" || peopleLoaded) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    setPeopleLoading(true);
+    setPeopleError("");
+    api("/users")
+      .then((data) => {
+        if (cancelled) return;
+        setPeople(data.users ?? []);
+        setPeopleLoaded(true);
+      })
+      .catch((loadError) => {
+        if (!cancelled) setPeopleError(errorMessage(loadError));
+      })
+      .finally(() => {
+        if (!cancelled) setPeopleLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dialog.type, visibility, peopleLoaded]);
+
+  const otherPeople = useMemo(
+    () => people.filter((person) => person.id !== currentUser?.id),
+    [people, currentUser?.id],
+  );
+
+  function toggleInvite(userId) {
+    setInvitedIds((current) => {
+      const next = new Set(current);
+      if (next.has(userId)) next.delete(userId);
+      else next.add(userId);
+      return next;
+    });
+  }
 
   useEffect(() => {
     const handleKeyDown = (event) => {
@@ -261,7 +316,10 @@ export default function SidebarDialogs({
     try {
       switch (dialog.type) {
         case "create-document":
-          await onCreateDocument(trimmed, dialog.folderId ?? null, { visibility });
+          await onCreateDocument(trimmed, dialog.folderId ?? null, {
+            visibility,
+            userIds: visibility === "restricted" ? [...invitedIds] : [],
+          });
           break;
         case "create-folder":
           await onCreateFolder(trimmed, dialog.parentId ?? null);
@@ -392,11 +450,62 @@ export default function SidebarDialogs({
                   <span className="sidebar-access-copy">
                     <span className="sidebar-access-title">Only people I choose</span>
                     <span className="sidebar-access-hint">
-                      Invite specific people from the document’s Access menu.
+                      Choose who can open it below.
                     </span>
                   </span>
                 </label>
               </fieldset>
+
+              {visibility === "restricted" ? (
+                <fieldset className="sidebar-invite-fieldset">
+                  <legend>Invite people</legend>
+                  <p className="sidebar-invite-hint">
+                    Select the people who should be able to find and open this document.
+                  </p>
+
+                  {peopleLoading ? (
+                    <div className="sidebar-invite-loading" role="status">
+                      <Loader size={14} className="sidebar-spin" aria-hidden="true" />
+                      Loading people…
+                    </div>
+                  ) : peopleError ? (
+                    <div className="sidebar-invite-error" role="alert">
+                      <AlertCircle size={14} aria-hidden="true" />
+                      <span>{peopleError}</span>
+                    </div>
+                  ) : otherPeople.length === 0 ? (
+                    <p className="sidebar-invite-empty">
+                      There are no other accounts yet. An administrator can create accounts in
+                      Admin settings.
+                    </p>
+                  ) : (
+                    <div className="sidebar-invite-list">
+                      {otherPeople.map((person) => (
+                        <label key={person.id} className="sidebar-invite-person">
+                          <input
+                            type="checkbox"
+                            checked={invitedIds.has(person.id)}
+                            onChange={() => toggleInvite(person.id)}
+                            disabled={busy}
+                            aria-label={`Invite ${person.username}`}
+                          />
+                          <span
+                            className="avatar sm sidebar-invite-avatar"
+                            style={person.color ? { backgroundColor: person.color } : undefined}
+                            aria-hidden="true"
+                          >
+                            {initialsFor(person.username)}
+                          </span>
+                          <span className="sidebar-invite-name">{person.username}</span>
+                          {person.isAdmin ? (
+                            <span className="sidebar-invite-badge">Admin</span>
+                          ) : null}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </fieldset>
+              ) : null}
             </div>
           ) : null}
 

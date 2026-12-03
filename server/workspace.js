@@ -338,6 +338,10 @@ workspaceRouter.post("/documents", requireAuth, async (req, res) => {
   const { title, content } = newDocumentTitle(req.body?.title);
   const folderId = readFolderId(req.body);
   const visibility = readVisibility(req.body?.visibility);
+  const userIds =
+    req.body && Object.hasOwn(req.body, "userIds")
+      ? readUserIds(req.body.userIds).filter((userId) => userId !== req.user.id)
+      : [];
   assertFolderExists(folderId, "Folder not found.");
 
   const now = Date.now();
@@ -353,19 +357,35 @@ workspaceRouter.post("/documents", requireAuth, async (req, res) => {
   };
 
   const db = getDb();
-  db.prepare(
-    `INSERT INTO documents
-       (id, title, folder_id, created_by, visibility, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    document.id,
-    document.title,
-    document.folderId,
-    document.createdBy,
-    document.visibility,
-    document.createdAt,
-    document.updatedAt,
-  );
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare(
+      `INSERT INTO documents
+         (id, title, folder_id, created_by, visibility, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      document.id,
+      document.title,
+      document.folderId,
+      document.createdBy,
+      document.visibility,
+      document.createdAt,
+      document.updatedAt,
+    );
+
+    const grant = db.prepare(
+      "INSERT INTO document_access (document_id, user_id) VALUES (?, ?)",
+    );
+    for (const userId of userIds) grant.run(document.id, userId);
+    db.exec("COMMIT");
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // The transaction may already be rolled back by SQLite.
+    }
+    throw error;
+  }
 
   try {
     await writeTextDocumentState(document.id, content);

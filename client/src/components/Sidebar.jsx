@@ -795,6 +795,7 @@ export default function Sidebar({
           key={dialogKey}
           dialog={dialog}
           folders={tree?.folders ?? []}
+          currentUser={user}
           onCancel={closeDialog}
           onCreateDocument={handleCreateDocument}
           onCreateFolder={handleCreateFolder}

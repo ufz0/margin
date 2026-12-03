@@ -269,6 +269,30 @@
   min-height: 0;
 }
 
+.editor-host .cm-editor.is-image-drag {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+
+.editor-host .cm-editor.is-image-drag::after {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  z-index: 30;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
+  content: "Drop image to upload";
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1;
+  pointer-events: none;
+  transform: translateX(-50%);
+  box-shadow: var(--shadow-pop);
+}
+
 .editor-host .cm-editor .cm-content {
   caret-color: var(--accent) !important;
 }
@@ -781,6 +805,26 @@
   }
 
   .editor-action-label {
+    display: none;
+  }
+
+  .editor-action.editor-action-access {
+    width: auto;
+    padding: 0 8px;
+  }
+
+  .editor-action-access .editor-action-label {
+    display: inline;
+  }
+}
+
+@media (max-width: 760px) {
+  .editor-action.editor-action-access {
+    width: 30px;
+    padding: 0;
+  }
+
+  .editor-action-access .editor-action-label {
     display: none;
   }
 }

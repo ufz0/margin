@@ -242,7 +242,10 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
 
             {visibility === "restricted" ? (
               <div className="dialog-body access-people-body">
-                <p className="access-people-label">People with access</p>
+                <p className="access-people-label">Invite people</p>
+                <p className="access-people-hint">
+                  Select who can find and open this document.
+                </p>
                 <div className="access-people">
                   {owner ? (
                     <AccessPerson
@@ -276,7 +279,8 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
                   )}
                   {others.length === 0 ? (
                     <p className="access-people-empty">
-                      There are no other accounts in the workspace yet.
+                      There are no other accounts yet. An administrator can create them in Admin
+                      settings.
                     </p>
                   ) : null}
                 </div>

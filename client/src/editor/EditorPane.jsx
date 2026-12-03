@@ -711,7 +711,7 @@ export default function EditorPane({
             {doc.canManage ? (
               <button
                 type="button"
-                className="editor-action"
+                className="editor-action editor-action-access"
                 onClick={() => setAccessOpen(true)}
                 aria-label="Access"
                 title="Manage who can see this document"
