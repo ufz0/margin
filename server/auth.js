@@ -60,7 +60,7 @@ export function getUserForSession(token) {
 
   const row = getDb()
     .prepare(
-      `SELECT u.id, u.username, u.color, u.is_admin, u.created_at, s.expires_at
+      `SELECT u.id, u.username, u.color, u.is_admin, u.is_disabled, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`,
@@ -70,6 +70,10 @@ export function getUserForSession(token) {
   if (!row) return null;
   if (row.expires_at <= Date.now()) {
     getDb().prepare("DELETE FROM sessions WHERE token = ?").run(token);
+    return null;
+  }
+  if (row.is_disabled) {
+    getDb().prepare("DELETE FROM sessions WHERE user_id = ?").run(row.id);
     return null;
   }
   return toUser(row);
@@ -185,6 +189,7 @@ authRouter.post("/register", async (req, res) => {
     username,
     color: pickUserColor(),
     isAdmin: false,
+    disabled: false,
     createdAt: Date.now(),
   };
 
@@ -239,13 +244,16 @@ authRouter.post("/login", async (req, res) => {
 
   const row = getDb()
     .prepare(
-      `SELECT id, username, username_lower, password_salt, password_hash, color, is_admin, created_at
+      `SELECT id, username, username_lower, password_salt, password_hash, color, is_admin, is_disabled, created_at
        FROM users WHERE username_lower = ?`,
     )
     .get(rawUsername.trim().toLowerCase());
 
   if (!row || !(await verifyPassword(password, row.password_salt, row.password_hash))) {
     throw new HttpError(401, "Incorrect username or password.");
+  }
+  if (row.is_disabled) {
+    throw new HttpError(403, "This account has been disabled. Ask an administrator for help.");
   }
 
   const user = toUser(row);

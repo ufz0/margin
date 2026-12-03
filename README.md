@@ -8,7 +8,9 @@ show exactly who is writing where.
 ## What it does
 
 - **Accounts** — register or sign in with a username and password. Sessions are httpOnly cookies.
-- **Workspace admin** — the first account becomes the administrator. Admins can turn self-signup on or off and create accounts for other people.
+- **Workspace admin** — the first account becomes the administrator. Admins can turn self-signup
+  on or off, create accounts, change passwords, promote or demote other admins, and disable or
+  delete accounts.
 - **Shared workspace** — everyone sees the same folders; each document can be open to the whole
   workspace or limited to specific people.
 - **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
@@ -140,6 +142,8 @@ document metadata.
   selected people. The owner and workspace administrators can manage access.
 - There are no default accounts. The first person to register becomes the workspace admin.
 - Admins can turn self-signup off from **Admin settings** and create accounts there instead.
+- Disabled accounts are signed out and can't sign back in until re-enabled. Deleting an account
+  transfers the folders and documents it created to the administrator performing the deletion.
 - Passwords are hashed with scrypt and a per-user salt. Sessions expire after 30 days.
 - Uploaded images (PNG, JPEG, GIF and WebP, up to 10 MB) are stored in the data directory under
   `images/`; remote image URLs are never downloaded or stored by the server.

@@ -110,6 +110,19 @@ test.describe("workspace tree", () => {
   test("creates a blank document with empty content", async ({ page }) => {
     const username = uniqueName("e2e_blank_");
     await register(page, username);
+
+    const newDocumentButton = page.locator(".sidebar-new-document");
+    const idleBackground = await newDocumentButton.evaluate(
+      (button) => getComputedStyle(button).backgroundColor,
+    );
+    expect(idleBackground).toBe("rgba(0, 0, 0, 0)");
+    await newDocumentButton.hover();
+    await page.waitForTimeout(200);
+    const hoverBackground = await newDocumentButton.evaluate(
+      (button) => getComputedStyle(button).backgroundColor,
+    );
+    expect(hoverBackground).toBe("rgba(217, 119, 87, 0.11)");
+
     await page.locator(".sidebar").getByRole("button", { name: "New document", exact: true }).first().click();
     const dialog = page.getByRole("dialog", { name: "New document" });
     await dialog.getByRole("button", { name: "Create document" }).click();

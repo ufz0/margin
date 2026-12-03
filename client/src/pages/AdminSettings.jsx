@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
+import AdminMemberDialog from "./AdminMemberDialog.jsx";
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle,
+  ChevronRight,
   Loader,
   Plus,
   Shield,
@@ -64,6 +66,7 @@ export default function AdminSettings({ user, onClose }) {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState(null);
   const [created, setCreated] = useState(null);
+  const [selectedMember, setSelectedMember] = useState(null);
 
   const errors = useMemo(() => validateAccount(form), [form]);
   const usernameError = touched.username || submitted ? errors.username : undefined;
@@ -140,6 +143,18 @@ export default function AdminSettings({ user, onClose }) {
       setCreating(false);
     }
   };
+
+  const updateMember = useCallback((updated) => {
+    setUsers((current) =>
+      current.map((member) => (member.id === updated.id ? updated : member)),
+    );
+    setSelectedMember((current) => (current?.id === updated.id ? updated : current));
+  }, []);
+
+  const removeMember = useCallback((removed) => {
+    setUsers((current) => current.filter((member) => member.id !== removed.id));
+    setSelectedMember(null);
+  }, []);
 
   return (
     <div className="admin-page">
@@ -330,7 +345,7 @@ export default function AdminSettings({ user, onClose }) {
                 <div className="admin-card-head admin-members-head">
                   <div>
                     <h2 id="admin-members-title">Members</h2>
-                    <p>Everyone who can open this workspace.</p>
+                    <p>Everyone who can open this workspace. Select a member to manage them.</p>
                   </div>
                   <span className="badge">
                     <Users size={12} aria-hidden="true" />
@@ -340,19 +355,39 @@ export default function AdminSettings({ user, onClose }) {
 
                 <ul className="admin-member-list">
                   {users.map((member) => (
-                    <li className="admin-member" key={member.id}>
-                      <span
-                        className="avatar sm"
-                        style={{ backgroundColor: member.color }}
-                        aria-hidden="true"
+                    <li key={member.id}>
+                      <button
+                        type="button"
+                        className={`admin-member admin-member-button${
+                          member.disabled ? " is-disabled" : ""
+                        }`}
+                        onClick={() => setSelectedMember(member)}
+                        aria-label={`Manage ${member.username}`}
                       >
-                        {initialsFor(member.username)}
-                      </span>
-                      <span className="admin-member-name truncate">{member.username}</span>
-                      {member.isAdmin ? (
-                        <span className="badge accent">Admin</span>
-                      ) : null}
-                      <span className="admin-member-date">Joined {formatDate(member.createdAt)}</span>
+                        <span
+                          className="avatar sm"
+                          style={{ backgroundColor: member.color }}
+                          aria-hidden="true"
+                        >
+                          {initialsFor(member.username)}
+                        </span>
+                        <span className="admin-member-name truncate">
+                          {member.username}
+                          {member.id === user.id ? (
+                            <span className="admin-member-you">You</span>
+                          ) : null}
+                        </span>
+                        {member.isAdmin ? (
+                          <span className="badge accent">Admin</span>
+                        ) : null}
+                        {member.disabled ? (
+                          <span className="badge admin-member-disabled-badge">Disabled</span>
+                        ) : null}
+                        <span className="admin-member-date">
+                          Joined {formatDate(member.createdAt)}
+                        </span>
+                        <ChevronRight size={15} className="admin-member-chevron" aria-hidden="true" />
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -361,6 +396,17 @@ export default function AdminSettings({ user, onClose }) {
           )}
         </div>
       </div>
+
+      {selectedMember ? (
+        <AdminMemberDialog
+          key={selectedMember.id}
+          member={selectedMember}
+          currentUser={user}
+          onClose={() => setSelectedMember(null)}
+          onUpdated={updateMember}
+          onDeleted={removeMember}
+        />
+      ) : null}
     </div>
   );
 }

@@ -366,6 +366,21 @@ export function pruneDocumentConnections(documentId) {
   }
 }
 
+/** Closes every collaboration socket belonging to an account. */
+export function closeUserConnections(userId, reason = "Account unavailable") {
+  if (!userId) return;
+  for (const room of rooms.values()) {
+    for (const [ws, user] of room.users) {
+      if (user?.id !== userId) continue;
+      try {
+        ws.close(4401, reason);
+      } catch {
+        // The close handler will clean the connection up.
+      }
+    }
+  }
+}
+
 function rejectUpgrade(socket, status, message) {
   try {
     socket.end(

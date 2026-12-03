@@ -29,6 +29,7 @@ let baseUrl = null;
 let wsBaseUrl = null;
 let logs = "";
 let usernameCounter = 0;
+let adminSession = null;
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -182,6 +183,7 @@ function assertUserShape(user) {
   assert.deepEqual(Object.keys(user).sort(), [
     "color",
     "createdAt",
+    "disabled",
     "id",
     "isAdmin",
     "username",
@@ -190,6 +192,7 @@ function assertUserShape(user) {
   assert.equal(typeof user.username, "string");
   assert.match(user.color, /^#[0-9a-f]{6}$/i);
   assert.equal(typeof user.isAdmin, "boolean");
+  assert.equal(typeof user.disabled, "boolean");
   assert.equal(typeof user.createdAt, "number");
 }
 
@@ -437,6 +440,12 @@ test("first account becomes an admin who controls signup and user creation", asy
   assert.equal(ownerResponse.status, 201);
   assert.equal(ownerResponse.body.user.isAdmin, true);
   assertUserShape(ownerResponse.body.user);
+  adminSession = {
+    client: adminClient,
+    user: ownerResponse.body.user,
+    username: ownerName,
+    password: PASSWORD,
+  };
 
   const afterOwner = await adminClient.request("/api/auth/config");
   assert.equal(afterOwner.body.hasUsers, true);
@@ -516,6 +525,148 @@ test("first account becomes an admin who controls signup and user creation", asy
   });
   assert.equal(openAgain.status, 201);
   assert.equal(openAgain.body.user.isAdmin, false);
+});
+
+test("admins can promote, disable, change passwords, and delete accounts", async () => {
+  assert.ok(adminSession, "the bootstrap admin should have been created");
+  const { client: adminClient, user: adminUser } = adminSession;
+
+  const targetName = uniqueUsername("managed");
+  const created = await adminClient.request("/api/admin/users", {
+    method: "POST",
+    body: { username: targetName, password: PASSWORD },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const target = created.body.user;
+  assert.equal(target.disabled, false);
+  assertUserShape(target);
+
+  const targetClient = createClient();
+  const targetLogin = await targetClient.request("/api/auth/login", {
+    method: "POST",
+    body: { username: targetName, password: PASSWORD },
+  });
+  assert.equal(targetLogin.status, 200);
+
+  const promoted = await adminClient.request(`/api/admin/users/${target.id}`, {
+    method: "PATCH",
+    body: { isAdmin: true },
+  });
+  assert.equal(promoted.status, 200);
+  assert.equal(promoted.body.user.isAdmin, true);
+  assert.equal((await targetClient.request("/api/admin/settings")).status, 200);
+
+  const demoted = await adminClient.request(`/api/admin/users/${target.id}`, {
+    method: "PATCH",
+    body: { isAdmin: false },
+  });
+  assert.equal(demoted.status, 200);
+  assert.equal(demoted.body.user.isAdmin, false);
+  assert.equal((await targetClient.request("/api/admin/settings")).status, 403);
+
+  const selfDemote = await adminClient.request(`/api/admin/users/${adminUser.id}`, {
+    method: "PATCH",
+    body: { isAdmin: false },
+  });
+  assert.equal(selfDemote.status, 400);
+  const selfDisable = await adminClient.request(`/api/admin/users/${adminUser.id}`, {
+    method: "PATCH",
+    body: { disabled: true },
+  });
+  assert.equal(selfDisable.status, 400);
+  const selfDelete = await adminClient.request(`/api/admin/users/${adminUser.id}`, {
+    method: "DELETE",
+  });
+  assert.equal(selfDelete.status, 400);
+
+  const newPassword = "changed-pass-456";
+  const passwordUpdate = await adminClient.request(`/api/admin/users/${target.id}`, {
+    method: "PATCH",
+    body: { password: newPassword },
+  });
+  assert.equal(passwordUpdate.status, 200);
+  assert.equal((await targetClient.request("/api/auth/me")).status, 401);
+  assert.equal(
+    (
+      await createClient().request("/api/auth/login", {
+        method: "POST",
+        body: { username: targetName, password: PASSWORD },
+      })
+    ).status,
+    401,
+  );
+
+  const passwordClient = createClient();
+  const newLogin = await passwordClient.request("/api/auth/login", {
+    method: "POST",
+    body: { username: targetName, password: newPassword },
+  });
+  assert.equal(newLogin.status, 200);
+
+  const targetDocument = await passwordClient.request("/api/documents", {
+    method: "POST",
+    body: { title: "Transferred document" },
+  });
+  assert.equal(targetDocument.status, 201);
+  const transferredId = targetDocument.body.document.id;
+
+  const disabled = await adminClient.request(`/api/admin/users/${target.id}`, {
+    method: "PATCH",
+    body: { disabled: true },
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.body.user.disabled, true);
+  assert.equal((await passwordClient.request("/api/auth/me")).status, 401);
+  const disabledLogin = await createClient().request("/api/auth/login", {
+    method: "POST",
+    body: { username: targetName, password: newPassword },
+  });
+  assert.equal(disabledLogin.status, 403);
+  assert.match(disabledLogin.body.error, /disabled/i);
+
+  const listed = await adminClient.request("/api/admin/users");
+  assert.equal(listed.body.users.find((user) => user.id === target.id).disabled, true);
+
+  const enabled = await adminClient.request(`/api/admin/users/${target.id}`, {
+    method: "PATCH",
+    body: { disabled: false },
+  });
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.body.user.disabled, false);
+  assert.equal(
+    (
+      await createClient().request("/api/auth/login", {
+        method: "POST",
+        body: { username: targetName, password: newPassword },
+      })
+    ).status,
+    200,
+  );
+
+  assert.equal(
+    (await adminClient.request(`/api/admin/users/${target.id}`, { method: "DELETE" })).status,
+    204,
+  );
+  assert.equal(
+    (
+      await createClient().request("/api/auth/login", {
+        method: "POST",
+        body: { username: targetName, password: newPassword },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await adminClient.request("/api/admin/users")).body.users.some(
+      (user) => user.id === target.id,
+    ),
+    false,
+  );
+
+  const transferred = await adminClient.request(`/api/documents/${transferredId}`);
+  assert.equal(transferred.status, 200);
+  assert.equal(transferred.body.document.title, "Transferred document");
+  assert.equal(transferred.body.document.createdBy, adminUser.id);
 });
 
 test("register creates a user and a session cookie", async () => {
