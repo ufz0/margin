@@ -6,6 +6,9 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // Accept requests from tunnels, LAN hostnames and containers without
+    // maintaining an allow-list. This is a local development server.
+    allowedHosts: true,
     proxy: {
       "/api": {
         target: "http://localhost:3005",
@@ -16,6 +19,9 @@ export default defineConfig({
         ws: true,
       },
     },
+  },
+  preview: {
+    allowedHosts: true,
   },
   build: {
     outDir: "dist",
