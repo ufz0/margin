@@ -324,7 +324,11 @@ export default function AuthPage({
             onClick={onToggleTheme}
             aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
           >
-            {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+            {theme === "dark" ? (
+              <Moon size={18} data-theme-icon="moon" />
+            ) : (
+              <Sun size={18} data-theme-icon="sun" />
+            )}
           </button>
         </header>
 

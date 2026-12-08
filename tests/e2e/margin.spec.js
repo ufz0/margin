@@ -104,6 +104,25 @@ test.describe("accounts", () => {
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.locator(".sidebar-username")).toHaveText(username, { timeout: 15_000 });
   });
+
+  test("shows a sun in light mode and a moon in dark mode", async ({ page }) => {
+    await page.goto("/");
+    const authToggle = page.locator(".auth-theme-toggle");
+    await expect(authToggle).toHaveAttribute("aria-label", "Switch to dark theme");
+    await expect(authToggle.locator('svg[data-theme-icon="sun"]')).toBeVisible();
+
+    await authToggle.click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(authToggle).toHaveAttribute("aria-label", "Switch to light theme");
+    await expect(authToggle.locator('svg[data-theme-icon="moon"]')).toBeVisible();
+
+    await register(page, uniqueName("e2e_theme_"));
+    const workspaceToggle = page.locator(".sidebar-theme-toggle");
+    await expect(workspaceToggle.locator('svg[data-theme-icon="moon"]')).toBeVisible();
+    await workspaceToggle.click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await expect(workspaceToggle.locator('svg[data-theme-icon="sun"]')).toBeVisible();
+  });
 });
 
 test.describe("workspace tree", () => {
@@ -484,6 +503,8 @@ test.describe("selection formatting", () => {
     await expect
       .poll(() => page.evaluate(() => window.__openedLinks))
       .toEqual(["https://example.com/"]);
+    await expect(page.locator(".editor-host .cm-editor")).not.toHaveClass(/cm-focused/);
+    await expect(link).toHaveClass(/cm-md-link/);
 
     // Double-clicking a word selects it and shows the bubble.
     const line = page
@@ -652,6 +673,27 @@ test.describe("document tools", () => {
     expect(markdown).toContain(`# ${title}`);
     expect(markdown).toContain("This is the download body.");
 
+    // Right-clicking a file shows document actions only, including access.
+    const documentRow = page
+      .locator(".sidebar .tree-row.tree-doc")
+      .filter({ hasText: title })
+      .first();
+    await documentRow.click({ button: "right" });
+    const documentMenu = page.getByRole("menu", { name: "Document actions" });
+    await expect(documentMenu).toBeVisible();
+    await expect(documentMenu.getByRole("menuitem", { name: /Access/ })).toBeVisible();
+    await expect(documentMenu.getByRole("menuitem", { name: "Rename" })).toBeVisible();
+    await expect(documentMenu.getByRole("menuitem", { name: /Move to/ })).toBeVisible();
+    await expect(documentMenu.getByRole("menuitem", { name: "Delete" })).toBeVisible();
+    await expect(documentMenu.getByRole("menuitem", { name: "New document" })).toHaveCount(0);
+    await expect(documentMenu.getByRole("menuitem", { name: "New folder" })).toHaveCount(0);
+
+    await documentMenu.getByRole("menuitem", { name: /Access/ }).click();
+    const documentAccess = page.getByRole("dialog", { name: "Document access" });
+    await expect(documentAccess).toBeVisible();
+    await documentAccess.getByRole("button", { name: "Cancel" }).click();
+    await expect(documentAccess).toBeHidden();
+
     const folder = uniqueName("Context folder ");
     await page.locator(".sidebar-section-head").click({ button: "right" });
     const menu = page.getByRole("menu", { name: "Create" });
@@ -665,9 +707,10 @@ test.describe("document tools", () => {
     await expect(page.locator(".sidebar").getByText(folder, { exact: true })).toBeVisible();
 
     await page.locator(".sidebar").getByText(folder, { exact: true }).click({ button: "right" });
-    await expect(menu).toBeVisible();
-    await expect(menu.getByRole("menuitem", { name: "New folder here" })).toBeVisible();
-    await menu.getByRole("menuitem", { name: "New document here" }).click();
+    const folderMenu = page.getByRole("menu", { name: "Folder actions" });
+    await expect(folderMenu).toBeVisible();
+    await expect(folderMenu.getByRole("menuitem", { name: "New folder here" })).toBeVisible();
+    await folderMenu.getByRole("menuitem", { name: "New document here" }).click();
 
     const documentTitle = uniqueName("Inside context ");
     const documentDialog = page.getByRole("dialog", { name: "New document" });

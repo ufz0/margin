@@ -315,7 +315,7 @@ function DocumentRow({
           menuOpenKey === menuKey ? " is-menu-open" : ""
         }`}
         style={{ "--tree-indent": `${indent}px` }}
-        data-create-folder-id={document.folderId == null ? "" : String(document.folderId)}
+        data-document-id={id}
       >
         <button
           type="button"

@@ -85,6 +85,7 @@ export default function Sidebar({
   const [rowMenu, setRowMenu] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
   const [folderAccess, setFolderAccess] = useState(null);
+  const [documentAccess, setDocumentAccess] = useState(null);
   const [accountMenuAnchor, setAccountMenuAnchor] = useState(null);
 
   const autoExpandedRef = useRef(null);
@@ -363,35 +364,222 @@ export default function Sidebar({
       event.preventDefault();
       event.stopPropagation();
 
-      const row =
-        event.target instanceof Element
-          ? event.target.closest("[data-create-folder-id]")
-          : null;
-      const folderId = row?.getAttribute("data-create-folder-id") || null;
+      const target = event.target instanceof Element ? event.target : null;
+      const documentRow = target?.closest("[data-document-id]");
+      if (documentRow) {
+        const id = documentRow.getAttribute("data-document-id");
+        const document = (tree?.documents ?? []).find(
+          (item) => String(item.id) === id,
+        );
+        if (document) {
+          setRowMenu(null);
+          setAccountMenuAnchor(null);
+          setContextMenu({
+            kind: "document",
+            item: document,
+            x: event.clientX,
+            y: event.clientY,
+            trigger: documentRow,
+          });
+          return;
+        }
+      }
+
+      const folderRow = target?.closest("[data-create-folder-id]");
+      const folderId = folderRow?.getAttribute("data-create-folder-id") || null;
       const folder = folderId ? treeData.foldersById.get(folderId) : null;
-      const trigger = row ?? sidebarRef.current;
 
       setRowMenu(null);
       setAccountMenuAnchor(null);
       setContextMenu({
+        kind: folder ? "folder" : "create",
+        item: folder ?? null,
         x: event.clientX,
         y: event.clientY,
         folderId: folder ? String(folder.id) : null,
         folderName: folder ? folderDisplayName(folder) : null,
-        trigger,
+        trigger: folderRow ?? sidebarRef.current,
       });
     },
-    [treeData.foldersById],
+    [tree?.documents, treeData.foldersById],
   );
 
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
+  const buildDocumentMenuItems = useCallback(
+    (item, trigger) => {
+      const title = documentDisplayTitle(item);
+      const canManage = item.canManage !== false;
+      const items = [];
+
+      if (canManage) {
+        items.push({
+          key: "document-access",
+          label: "Access…",
+          icon: Users,
+          onSelect: () => setDocumentAccess(item),
+        });
+      }
+
+      items.push(
+        {
+          key: "rename",
+          label: "Rename",
+          icon: Pencil,
+          onSelect: () =>
+            openDialog(
+              {
+                type: "rename-document",
+                id: item.id,
+                name: title,
+              },
+              trigger,
+            ),
+        },
+        {
+          key: "move",
+          label: "Move to…",
+          icon: Move,
+          onSelect: () =>
+            openDialog(
+              {
+                type: "move-document",
+                id: item.id,
+                name: title,
+                folderId: item.folderId ?? null,
+              },
+              trigger,
+            ),
+        },
+      );
+
+      if (canManage) {
+        items.push(
+          { key: "delete-separator", separator: true },
+          {
+            key: "delete",
+            label: "Delete",
+            icon: Trash,
+            danger: true,
+            onSelect: () =>
+              openDialog(
+                { type: "delete-document", id: item.id, name: title },
+                trigger,
+              ),
+          },
+        );
+      }
+
+      return items;
+    },
+    [openDialog],
+  );
+
+  const buildFolderMenuItems = useCallback(
+    (item, trigger) => {
+      const name = folderDisplayName(item);
+      const canManage = item.canManage !== false;
+      const items = [
+        {
+          key: "new-document",
+          label: "New document here",
+          icon: FilePlus,
+          onSelect: () =>
+            openDialog(
+              {
+                type: "create-document",
+                folderId: item.id,
+                folderName: name,
+              },
+              trigger,
+            ),
+        },
+        {
+          key: "new-folder",
+          label: "New folder here",
+          icon: FolderPlus,
+          onSelect: () =>
+            openDialog(
+              {
+                type: "create-folder",
+                parentId: item.id,
+                folderName: name,
+              },
+              trigger,
+            ),
+        },
+      ];
+
+      if (canManage) {
+        items.push(
+          { key: "folder-access-separator", separator: true },
+          {
+            key: "folder-access",
+            label: "Access…",
+            icon: Users,
+            onSelect: () => setFolderAccess(item),
+          },
+          {
+            key: "rename",
+            label: "Rename",
+            icon: Pencil,
+            onSelect: () =>
+              openDialog(
+                {
+                  type: "rename-folder",
+                  id: item.id,
+                  name,
+                },
+                trigger,
+              ),
+          },
+          {
+            key: "move",
+            label: "Move to…",
+            icon: Move,
+            onSelect: () =>
+              openDialog(
+                {
+                  type: "move-folder",
+                  id: item.id,
+                  name,
+                  parentId: item.parentId ?? null,
+                },
+                trigger,
+              ),
+          },
+          { key: "delete-separator", separator: true },
+          {
+            key: "delete",
+            label: "Delete folder",
+            icon: Trash,
+            danger: true,
+            onSelect: () =>
+              openDialog(
+                { type: "delete-folder", id: item.id, name },
+                trigger,
+              ),
+          },
+        );
+      }
+
+      return items;
+    },
+    [openDialog],
+  );
+
   const contextMenuItems = useMemo(() => {
     if (!contextMenu) return [];
+    if (contextMenu.kind === "document" && contextMenu.item) {
+      return buildDocumentMenuItems(contextMenu.item, contextMenu.trigger);
+    }
+    if (contextMenu.kind === "folder" && contextMenu.item) {
+      return buildFolderMenuItems(contextMenu.item, contextMenu.trigger);
+    }
+
     const folderId = contextMenu.folderId;
     const folderName = contextMenu.folderName;
     const suffix = folderId ? " here" : "";
-
     return [
       {
         key: "context-new-document",
@@ -422,152 +610,19 @@ export default function Sidebar({
           ),
       },
     ];
-  }, [contextMenu, openDialog]);
+  }, [
+    contextMenu,
+    openDialog,
+    buildDocumentMenuItems,
+    buildFolderMenuItems,
+  ]);
 
   const rowMenuItems = useMemo(() => {
     if (!rowMenu) return [];
-    const { kind, item } = rowMenu;
-
-    if (kind === "document") {
-      const title = documentDisplayTitle(item);
-      const items = [
-        {
-          key: "rename",
-          label: "Rename",
-          icon: Pencil,
-          onSelect: () =>
-            openDialog(
-              {
-                type: "rename-document",
-                id: item.id,
-                name: title,
-              },
-              rowMenu.trigger,
-            ),
-        },
-        {
-          key: "move",
-          label: "Move to…",
-          icon: Move,
-          onSelect: () =>
-            openDialog(
-              {
-                type: "move-document",
-                id: item.id,
-                name: title,
-                folderId: item.folderId ?? null,
-              },
-              rowMenu.trigger,
-            ),
-        },
-      ];
-      if (item.canManage !== false) {
-        items.push(
-          { key: "delete-separator", separator: true },
-          {
-            key: "delete",
-            label: "Delete",
-            icon: Trash,
-            danger: true,
-            onSelect: () =>
-              openDialog(
-                { type: "delete-document", id: item.id, name: title },
-                rowMenu.trigger,
-              ),
-          },
-        );
-      }
-      return items;
-    }
-
-    const name = folderDisplayName(item);
-    const canManage = item.canManage !== false;
-    const items = [
-      {
-        key: "new-document",
-        label: "New document here",
-        icon: FilePlus,
-        onSelect: () =>
-          openDialog(
-            {
-              type: "create-document",
-              folderId: item.id,
-              folderName: name,
-            },
-            rowMenu.trigger,
-          ),
-      },
-      {
-        key: "new-folder",
-        label: "New folder here",
-        icon: FolderPlus,
-        onSelect: () =>
-          openDialog(
-            {
-              type: "create-folder",
-              parentId: item.id,
-              folderName: name,
-            },
-            rowMenu.trigger,
-          ),
-      },
-    ];
-
-    if (canManage) {
-      items.push(
-        { key: "folder-access-separator", separator: true },
-        {
-          key: "folder-access",
-          label: "Access…",
-          icon: Users,
-          onSelect: () => setFolderAccess(item),
-        },
-        {
-          key: "rename",
-          label: "Rename",
-          icon: Pencil,
-          onSelect: () =>
-            openDialog(
-              {
-                type: "rename-folder",
-                id: item.id,
-                name,
-              },
-              rowMenu.trigger,
-            ),
-        },
-        {
-          key: "move",
-          label: "Move to…",
-          icon: Move,
-          onSelect: () =>
-            openDialog(
-              {
-                type: "move-folder",
-                id: item.id,
-                name,
-                parentId: item.parentId ?? null,
-              },
-              rowMenu.trigger,
-            ),
-        },
-        { key: "delete-separator", separator: true },
-        {
-          key: "delete",
-          label: "Delete folder",
-          icon: Trash,
-          danger: true,
-          onSelect: () =>
-            openDialog(
-              { type: "delete-folder", id: item.id, name },
-              rowMenu.trigger,
-            ),
-        },
-      );
-    }
-
-    return items;
-  }, [rowMenu, openDialog]);
+    return rowMenu.kind === "document"
+      ? buildDocumentMenuItems(rowMenu.item, rowMenu.trigger)
+      : buildFolderMenuItems(rowMenu.item, rowMenu.trigger);
+  }, [rowMenu, buildDocumentMenuItems, buildFolderMenuItems]);
 
   const toggleAccountMenu = useCallback((event) => {
     const trigger = event.currentTarget;
@@ -578,7 +633,7 @@ export default function Sidebar({
   const closeAccountMenu = useCallback(() => setAccountMenuAnchor(null), []);
 
   const accountMenuItems = useMemo(() => {
-    const ThemeIcon = isDark ? Sun : Moon;
+    const ThemeIcon = isDark ? Moon : Sun;
     return [
       ...(user?.isAdmin
         ? [
@@ -773,7 +828,11 @@ export default function Sidebar({
               aria-label={themeLabel}
               title={themeLabel}
             >
-              {isDark ? <Sun size={17} /> : <Moon size={17} />}
+              {isDark ? (
+                <Moon size={17} data-theme-icon="moon" />
+              ) : (
+                <Sun size={17} data-theme-icon="sun" />
+              )}
             </button>
           </div>
         </footer>
@@ -793,7 +852,13 @@ export default function Sidebar({
         <SidebarMenu
           key={`context:${contextMenu.x}:${contextMenu.y}`}
           anchorPoint={contextMenu}
-          label="Create"
+          label={
+            contextMenu.kind === "document"
+              ? "Document actions"
+              : contextMenu.kind === "folder"
+                ? "Folder actions"
+                : "Create"
+          }
           items={contextMenuItems}
           onClose={closeContextMenu}
         />
@@ -831,6 +896,15 @@ export default function Sidebar({
           kind="folder"
           resource={folderAccess}
           onClose={() => setFolderAccess(null)}
+          onSaved={onRefreshTree}
+        />
+      ) : null}
+
+      {documentAccess ? (
+        <AccessDialog
+          kind="document"
+          resource={documentAccess}
+          onClose={() => setDocumentAccess(null)}
           onSaved={onRefreshTree}
         />
       ) : null}
