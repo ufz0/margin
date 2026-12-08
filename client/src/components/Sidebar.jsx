@@ -474,6 +474,8 @@ export default function Sidebar({
     (item, trigger) => {
       const title = documentDisplayTitle(item);
       const canManage = item.canManage !== false;
+      const owned =
+        user?.id != null && String(item.createdBy) === String(user.id);
       const items = [];
 
       if (canManage) {
@@ -485,22 +487,23 @@ export default function Sidebar({
         });
       }
 
-      items.push(
-        {
-          key: "rename",
-          label: "Rename",
-          icon: Pencil,
-          onSelect: () =>
-            openDialog(
-              {
-                type: "rename-document",
-                id: item.id,
-                name: title,
-              },
-              trigger,
-            ),
-        },
-        {
+      items.push({
+        key: "rename",
+        label: "Rename",
+        icon: Pencil,
+        onSelect: () =>
+          openDialog(
+            {
+              type: "rename-document",
+              id: item.id,
+              name: title,
+            },
+            trigger,
+          ),
+      });
+
+      if (owned) {
+        items.push({
           key: "move",
           label: "Move to…",
           icon: Move,
@@ -514,8 +517,8 @@ export default function Sidebar({
               },
               trigger,
             ),
-        },
-      );
+        });
+      }
 
       if (canManage) {
         items.push(
@@ -536,7 +539,7 @@ export default function Sidebar({
 
       return items;
     },
-    [openDialog],
+    [openDialog, user?.id],
   );
 
   const buildFolderMenuItems = useCallback(
@@ -760,7 +763,6 @@ export default function Sidebar({
             <LogoMark size={30} />
             <div className="sidebar-brand-text">
               <span className="sidebar-wordmark">Margin</span>
-              <span className="sidebar-tagline">Shared workspace</span>
             </div>
           </div>
           <button

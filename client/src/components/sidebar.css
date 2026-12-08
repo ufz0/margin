@@ -53,15 +53,6 @@
   letter-spacing: -0.01em;
 }
 
-.sidebar-tagline {
-  margin-top: 2px;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: 11.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .sidebar .sidebar-close-mobile {
   display: none;
 }

@@ -229,8 +229,15 @@ test.describe("workspace tree", () => {
     const renamed = `${document} renamed`;
 
     await register(page, username);
+    await expect(page.locator(".sidebar-tagline")).toHaveCount(0);
     await createFolder(page, folder);
     await createDocument(page, document);
+
+    const ownedFolderRow = page
+      .locator(".tree-row.tree-folder")
+      .filter({ hasText: folder })
+      .first();
+    await expect(ownedFolderRow.locator(".tree-owner-badge")).toHaveText("Yours");
 
     // Rename the active document from the sidebar menu.
     await openRowMenu(page, document);
@@ -349,6 +356,16 @@ test.describe("collaboration", () => {
       await expect(
         bob.locator(".sidebar").getByText(renamed, { exact: true }),
       ).toBeVisible({ timeout: 10_000 });
+
+      const bobDocumentRow = bob
+        .locator(".tree-row.tree-doc")
+        .filter({ hasText: renamed })
+        .first();
+      await expect(bobDocumentRow).toHaveAttribute("draggable", "false");
+      await openRowMenu(bob, renamed);
+      const bobMenu = bob.getByRole("menu", { name: "Document actions" });
+      await expect(bobMenu.getByRole("menuitem", { name: /Move to/ })).toHaveCount(0);
+      await bob.keyboard.press("Escape");
 
       // Reloading keeps the active document and the merged content.
       await alice.reload();
@@ -829,7 +846,9 @@ test.describe("document tools", () => {
         .locator(".sidebar .tree-row.tree-doc")
         .filter({ hasText: title })
         .first();
+      await expect(ownerRow.locator(".tree-owner-badge")).toHaveText("Yours");
       await expect(ownerRow.locator(".tree-lock")).toBeVisible();
+      await expect(ownerRow.locator(".tree-owner-badge + .tree-lock")).toHaveCount(1);
 
       // The guest is already signed in; the document appears without a reload.
       const row = guest.locator(".sidebar").getByText(title, { exact: true });

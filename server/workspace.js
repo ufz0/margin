@@ -705,6 +705,9 @@ workspaceRouter.patch("/documents/:id", requireAuth, (req, res) => {
     if (folderId !== null && !context.canAccessFolder(folderId, req.user)) {
       throw new HttpError(404, "Folder not found.");
     }
+    if (folderId !== (existing.folder_id ?? null) && existing.created_by !== req.user.id) {
+      throw new HttpError(403, "Only the owner can move this document.");
+    }
     changed = true;
   }
 

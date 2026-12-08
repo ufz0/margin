@@ -219,6 +219,8 @@ function FolderNode({
   const name = folderDisplayName(folder);
   const expanded = expandedFolders.has(id);
   const dropTarget = dropFolderId === id;
+  const owned =
+    currentUserId != null && String(folder.createdBy) === String(currentUserId);
   const childFolders = treeData.childrenByFolder.get(id) ?? [];
   const childDocuments = treeData.documentsByFolder.get(id) ?? [];
   const hasContents = childFolders.length > 0 || childDocuments.length > 0;
@@ -230,8 +232,8 @@ function FolderNode({
     <li className="tree-item">
       <div
         className={`tree-row tree-folder${menuOpenKey === menuKey ? " is-menu-open" : ""}${
-          dropTarget ? " is-drop-target" : ""
-        }`}
+          owned ? " is-owned" : ""
+        }${dropTarget ? " is-drop-target" : ""}`}
         style={{ "--tree-indent": `${indent}px` }}
         data-create-folder-id={id}
       >
@@ -250,6 +252,15 @@ function FolderNode({
             {expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
           </span>
           <span className="tree-label">{name}</span>
+          {owned ? (
+            <span
+              className="tree-owner-badge"
+              title="You own this folder"
+              aria-hidden="true"
+            >
+              Yours
+            </span>
+          ) : null}
           {folder.visibility === "restricted" ? (
             <span className="tree-lock" title="Restricted folder" aria-label="Restricted folder">
               <Lock size={12} />
@@ -343,8 +354,10 @@ function DocumentRow({
         style={{ "--tree-indent": `${indent}px` }}
         data-document-id={id}
         data-parent-folder-id={document.folderId == null ? "" : String(document.folderId)}
-        draggable="true"
-        onDragStart={(event) => onDocumentDragStart(event, document)}
+        draggable={owned}
+        onDragStart={(event) => {
+          if (owned) onDocumentDragStart(event, document);
+        }}
         onDragEnd={onDocumentDragEnd}
       >
         <button
@@ -359,6 +372,15 @@ function DocumentRow({
             <FileText size={16} />
           </span>
           <span className="tree-label">{title}</span>
+          {owned ? (
+            <span
+              className="tree-owner-badge"
+              title="You own this document"
+              aria-hidden="true"
+            >
+              Yours
+            </span>
+          ) : null}
           {document.visibility === "restricted" ? (
             <span
               className="tree-lock"
@@ -366,11 +388,6 @@ function DocumentRow({
               aria-label="Restricted document"
             >
               <Lock size={12} />
-            </span>
-          ) : null}
-          {owned ? (
-            <span className="tree-owner-badge" title="You own this document">
-              Yours
             </span>
           ) : null}
         </button>

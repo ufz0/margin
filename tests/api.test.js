@@ -1092,6 +1092,38 @@ test("creating a restricted document can invite existing people immediately", as
   assert.deepEqual(access.body.access.userIds, [guest.id]);
 });
 
+test("only document owners can move files", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "move-owner");
+  const { client: guestClient } = await registerUser(createClient(), "move-guest");
+
+  const folder = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Move target", parentId: null },
+    })
+  ).body.folder;
+  const document = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Owner file" },
+    })
+  ).body.document;
+
+  const denied = await guestClient.request(`/api/documents/${document.id}`, {
+    method: "PATCH",
+    body: { folderId: folder.id },
+  });
+  assert.equal(denied.status, 403);
+  assert.match(denied.body.error, /owner can move/i);
+
+  const moved = await ownerClient.request(`/api/documents/${document.id}`, {
+    method: "PATCH",
+    body: { folderId: folder.id },
+  });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.document.folderId, folder.id);
+});
+
 test("folder permissions constrain descendants and document invite lists", async () => {
   const { client: ownerClient, user: owner } = await registerUser(
     createClient(),
