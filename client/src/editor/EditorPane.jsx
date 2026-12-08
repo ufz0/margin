@@ -771,15 +771,17 @@ export default function EditorPane({
             <span className="presence-text">{presenceLabel}</span>
           </div>
 
-          <span
-            className={`conn-status tone-${connection.tone}`}
-            title={connection.title}
-            role="status"
-            aria-label={`${connection.label}. ${connection.title}`}
-          >
-            <span className="conn-dot" aria-hidden="true" />
-            <span className="conn-text">{connection.label}</span>
-          </span>
+          {connection.key !== "saved" ? (
+            <span
+              className={`conn-status tone-${connection.tone}`}
+              title={connection.title}
+              role="status"
+              aria-label={`${connection.label}. ${connection.title}`}
+            >
+              <span className="conn-dot" aria-hidden="true" />
+              <span className="conn-text">{connection.label}</span>
+            </span>
+          ) : null}
         </div>
       </header>
 
@@ -840,12 +842,6 @@ export default function EditorPane({
           {imageError ? (
             <span className="editor-footer-error" role="alert" title={imageError}>
               {imageError}
-            </span>
-          ) : null}
-          {otherCount > 0 ? (
-            <span className="editor-footer-hint">
-              <Users size={13} />
-              Cursors are live
             </span>
           ) : null}
           <span className="badge editor-footer-badge">Markdown</span>

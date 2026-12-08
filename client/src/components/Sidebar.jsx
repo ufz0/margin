@@ -87,6 +87,8 @@ export default function Sidebar({
   const [folderAccess, setFolderAccess] = useState(null);
   const [documentAccess, setDocumentAccess] = useState(null);
   const [accountMenuAnchor, setAccountMenuAnchor] = useState(null);
+  const [draggingDocumentId, setDraggingDocumentId] = useState(null);
+  const [dropFolderId, setDropFolderId] = useState(null);
 
   const autoExpandedRef = useRef(null);
   const dialogTriggerRef = useRef(null);
@@ -343,6 +345,68 @@ export default function Sidebar({
       }
     },
     [onMoveFolder, expandFolders, treeData.parentById],
+  );
+
+  const dropTargetFolderId = useCallback((event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const folderRow = target?.closest("[data-create-folder-id]");
+    if (folderRow) return folderRow.getAttribute("data-create-folder-id") || null;
+    const documentRow = target?.closest("[data-document-id]");
+    if (documentRow) return documentRow.getAttribute("data-parent-folder-id") || null;
+    return null;
+  }, []);
+
+  const handleDocumentDragStart = useCallback((event, document) => {
+    const id = String(document.id);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-margin-document", id);
+    event.dataTransfer.setData("text/plain", documentDisplayTitle(document));
+    setDraggingDocumentId(id);
+    setDropFolderId(null);
+    setRowMenu(null);
+    setContextMenu(null);
+  }, []);
+
+  const clearDocumentDrag = useCallback(() => {
+    setDraggingDocumentId(null);
+    setDropFolderId(null);
+  }, []);
+
+  const handleTreeDragOver = useCallback(
+    (event) => {
+      if (!draggingDocumentId) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      setDropFolderId(dropTargetFolderId(event) ?? "root");
+    },
+    [draggingDocumentId, dropTargetFolderId],
+  );
+
+  const handleTreeDragLeave = useCallback((event) => {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    setDropFolderId(null);
+  }, []);
+
+  const handleTreeDrop = useCallback(
+    (event) => {
+      if (!draggingDocumentId) return;
+      event.preventDefault();
+      const targetFolderId = dropTargetFolderId(event);
+      const document = (tree?.documents ?? []).find(
+        (item) => String(item.id) === String(draggingDocumentId),
+      );
+      clearDocumentDrag();
+      if (!document) return;
+      if ((document.folderId ?? null) === targetFolderId) return;
+      void handleMoveDocument(document.id, targetFolderId).catch(() => {});
+    },
+    [
+      draggingDocumentId,
+      dropTargetFolderId,
+      tree?.documents,
+      clearDocumentDrag,
+      handleMoveDocument,
+    ],
   );
 
   const handleOpenRowMenu = useCallback((event, payload) => {
@@ -772,15 +836,28 @@ export default function Sidebar({
             </div>
           </div>
 
-          <nav className="sidebar-nav" aria-labelledby="sidebar-documents-heading">
+          <nav
+            className={`sidebar-nav${
+              draggingDocumentId && dropFolderId === "root" ? " is-root-drop-target" : ""
+            }`}
+            aria-labelledby="sidebar-documents-heading"
+            onDragOver={handleTreeDragOver}
+            onDragLeave={handleTreeDragLeave}
+            onDrop={handleTreeDrop}
+          >
             <DocumentTree
               treeData={treeData}
               activeDocumentId={activeDocumentId}
+              currentUserId={user?.id}
               expandedFolders={expandedFolders}
               menuOpenKey={rowMenu?.key ?? null}
+              dropFolderId={dropFolderId}
+              draggingDocumentId={draggingDocumentId}
               onToggleFolder={toggleFolder}
               onOpenDocument={onOpenDocument}
               onOpenRowMenu={handleOpenRowMenu}
+              onDocumentDragStart={handleDocumentDragStart}
+              onDocumentDragEnd={clearDocumentDrag}
               onRequestCreateDocument={(event) =>
                 openDialog(
                   { type: "create-document", folderId: null, folderName: null },

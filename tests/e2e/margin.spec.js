@@ -148,12 +148,77 @@ test.describe("workspace tree", () => {
     await expect(dialog).toBeHidden();
     await expect(page.locator(".doc-title")).toHaveValue("Untitled document");
     await expect(page.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+
+    const activeRow = page.locator(".tree-row.tree-doc.is-active").first();
+    await expect(activeRow.locator(".tree-owner-badge")).toHaveText("Yours");
+    await expect(page.locator(".editor-topbar-right")).not.toContainText("Saved");
+    await expect(page.locator(".editor-footer")).not.toContainText("Cursors are live");
+
     const content = await page.evaluate(() => {
       const clone = document.querySelector(".editor-host .cm-content").cloneNode(true);
       clone.querySelectorAll(".cm-placeholder").forEach((node) => node.remove());
       return clone.textContent;
     });
     expect(content).toBe("");
+  });
+
+  test("moves documents by dragging them into folders", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_drag_");
+    const folder = uniqueName("Drag folder ");
+    const document = uniqueName("Dragged doc ");
+    await register(page, username);
+    await createFolder(page, folder);
+    await createDocument(page, document);
+
+    const folderRow = page
+      .locator(".tree-row.tree-folder")
+      .filter({ hasText: folder })
+      .first();
+    const folderId = await folderRow.getAttribute("data-create-folder-id");
+    const documentRow = page
+      .locator(".tree-row.tree-doc")
+      .filter({ hasText: document })
+      .first();
+    await expect(documentRow.locator(".tree-owner-badge")).toHaveText("Yours");
+
+    await documentRow.dragTo(folderRow);
+
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(async (title) => {
+            const tree = await fetch("/api/tree").then((response) => response.json());
+            return tree.documents.find((item) => item.title === title)?.folderId ?? null;
+          }, document),
+        { timeout: 10_000 },
+      )
+      .toBe(folderId);
+    await expect(
+      page.locator(".sidebar .tree-row.tree-doc").filter({ hasText: document }),
+    ).toBeVisible();
+
+    const rootTarget = uniqueName("Root target doc ");
+    await createDocument(page, rootTarget);
+    const rootTargetRow = page
+      .locator(".tree-row.tree-doc")
+      .filter({ hasText: rootTarget })
+      .first();
+    const movedRow = page
+      .locator(".sidebar .tree-row.tree-doc")
+      .filter({ hasText: document })
+      .first();
+    await movedRow.dragTo(rootTargetRow);
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(async (title) => {
+            const tree = await fetch("/api/tree").then((response) => response.json());
+            return tree.documents.find((item) => item.title === title)?.folderId ?? null;
+          }, document),
+        { timeout: 10_000 },
+      )
+      .toBe(null);
   });
 
   test("creates, renames, moves and deletes folders and documents", async ({ page }) => {
@@ -274,6 +339,8 @@ test.describe("collaboration", () => {
       await expect(alice.locator(`.avatar[title^="${bobName}"]`)).toBeVisible();
       const caret = alice.locator(".cm-ySelectionInfo").filter({ hasText: bobName });
       await expect(caret.first()).toBeVisible({ timeout: 15_000 });
+      await expect(alice.locator(".editor-footer")).not.toContainText("Cursors are live");
+      await expect(alice.locator(".editor-topbar-right")).not.toContainText("Saved");
 
       // Rename reaches Bob live through the workspace event stream.
       const renamed = `${docTitle} renamed`;

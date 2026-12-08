@@ -259,6 +259,36 @@
   color: var(--text-muted);
 }
 
+.tree-owner-badge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-fill);
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.tree-row.tree-doc.is-dragging {
+  opacity: 0.42;
+}
+
+.tree-row.tree-folder.is-drop-target {
+  background: var(--accent-soft);
+  outline: 1px dashed var(--accent);
+  outline-offset: -2px;
+}
+
+.sidebar-nav.is-root-drop-target {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
 .tree-row.is-active {
   background: var(--accent-soft);
 }

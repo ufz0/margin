@@ -205,14 +205,20 @@ function FolderNode({
   treeData,
   expandedFolders,
   activeDocumentId,
+  currentUserId,
   menuOpenKey,
+  dropFolderId,
+  draggingDocumentId,
   onToggleFolder,
   onOpenDocument,
   onOpenRowMenu,
+  onDocumentDragStart,
+  onDocumentDragEnd,
 }) {
   const id = String(folder.id);
   const name = folderDisplayName(folder);
   const expanded = expandedFolders.has(id);
+  const dropTarget = dropFolderId === id;
   const childFolders = treeData.childrenByFolder.get(id) ?? [];
   const childDocuments = treeData.documentsByFolder.get(id) ?? [];
   const hasContents = childFolders.length > 0 || childDocuments.length > 0;
@@ -223,7 +229,9 @@ function FolderNode({
   return (
     <li className="tree-item">
       <div
-        className={`tree-row tree-folder${menuOpenKey === menuKey ? " is-menu-open" : ""}`}
+        className={`tree-row tree-folder${menuOpenKey === menuKey ? " is-menu-open" : ""}${
+          dropTarget ? " is-drop-target" : ""
+        }`}
         style={{ "--tree-indent": `${indent}px` }}
         data-create-folder-id={id}
       >
@@ -271,10 +279,15 @@ function FolderNode({
               treeData={treeData}
               expandedFolders={expandedFolders}
               activeDocumentId={activeDocumentId}
+              currentUserId={currentUserId}
               menuOpenKey={menuOpenKey}
+              dropFolderId={dropFolderId}
+              draggingDocumentId={draggingDocumentId}
               onToggleFolder={onToggleFolder}
               onOpenDocument={onOpenDocument}
               onOpenRowMenu={onOpenRowMenu}
+              onDocumentDragStart={onDocumentDragStart}
+              onDocumentDragEnd={onDocumentDragEnd}
             />
           ))}
           {childDocuments.map((document) => (
@@ -283,9 +296,13 @@ function FolderNode({
               document={document}
               depth={depth + 1}
               activeDocumentId={activeDocumentId}
+              currentUserId={currentUserId}
               menuOpenKey={menuOpenKey}
+              draggingDocumentId={draggingDocumentId}
               onOpenDocument={onOpenDocument}
               onOpenRowMenu={onOpenRowMenu}
+              onDocumentDragStart={onDocumentDragStart}
+              onDocumentDragEnd={onDocumentDragEnd}
             />
           ))}
         </ul>
@@ -298,13 +315,20 @@ function DocumentRow({
   document,
   depth,
   activeDocumentId,
+  currentUserId,
   menuOpenKey,
+  draggingDocumentId,
   onOpenDocument,
   onOpenRowMenu,
+  onDocumentDragStart,
+  onDocumentDragEnd,
 }) {
   const id = String(document.id);
   const title = documentDisplayTitle(document);
   const active = activeDocumentId != null && String(activeDocumentId) === id;
+  const owned =
+    currentUserId != null && String(document.createdBy) === String(currentUserId);
+  const dragging = draggingDocumentId === id;
   const indent = Math.min(depth, 6) * 14;
   const menuKey = `document:${id}`;
 
@@ -312,10 +336,16 @@ function DocumentRow({
     <li className="tree-item">
       <div
         className={`tree-row tree-doc${active ? " is-active" : ""}${
-          menuOpenKey === menuKey ? " is-menu-open" : ""
+          owned ? " is-owned" : ""
+        }${menuOpenKey === menuKey ? " is-menu-open" : ""}${
+          dragging ? " is-dragging" : ""
         }`}
         style={{ "--tree-indent": `${indent}px` }}
         data-document-id={id}
+        data-parent-folder-id={document.folderId == null ? "" : String(document.folderId)}
+        draggable="true"
+        onDragStart={(event) => onDocumentDragStart(event, document)}
+        onDragEnd={onDocumentDragEnd}
       >
         <button
           type="button"
@@ -338,6 +368,11 @@ function DocumentRow({
               <Lock size={12} />
             </span>
           ) : null}
+          {owned ? (
+            <span className="tree-owner-badge" title="You own this document">
+              Yours
+            </span>
+          ) : null}
         </button>
         <button
           type="button"
@@ -358,11 +393,16 @@ function DocumentRow({
 export default function DocumentTree({
   treeData,
   activeDocumentId,
+  currentUserId,
   expandedFolders,
   menuOpenKey,
+  dropFolderId,
+  draggingDocumentId,
   onToggleFolder,
   onOpenDocument,
   onOpenRowMenu,
+  onDocumentDragStart,
+  onDocumentDragEnd,
   onRequestCreateDocument,
 }) {
   const emptyTree = treeData.folderCount === 0 && treeData.documentCount === 0;
@@ -379,10 +419,15 @@ export default function DocumentTree({
               treeData={treeData}
               expandedFolders={expandedFolders}
               activeDocumentId={activeDocumentId}
+              currentUserId={currentUserId}
               menuOpenKey={menuOpenKey}
+              dropFolderId={dropFolderId}
+              draggingDocumentId={draggingDocumentId}
               onToggleFolder={onToggleFolder}
               onOpenDocument={onOpenDocument}
               onOpenRowMenu={onOpenRowMenu}
+              onDocumentDragStart={onDocumentDragStart}
+              onDocumentDragEnd={onDocumentDragEnd}
             />
           ))}
         </ul>
@@ -396,9 +441,13 @@ export default function DocumentTree({
               document={document}
               depth={0}
               activeDocumentId={activeDocumentId}
+              currentUserId={currentUserId}
               menuOpenKey={menuOpenKey}
+              draggingDocumentId={draggingDocumentId}
               onOpenDocument={onOpenDocument}
               onOpenRowMenu={onOpenRowMenu}
+              onDocumentDragStart={onDocumentDragStart}
+              onDocumentDragEnd={onDocumentDragEnd}
             />
           ))}
         </ul>
