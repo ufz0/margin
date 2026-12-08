@@ -329,6 +329,15 @@ function DocumentRow({
             <FileText size={16} />
           </span>
           <span className="tree-label">{title}</span>
+          {document.visibility === "restricted" ? (
+            <span
+              className="tree-lock"
+              title="Restricted document"
+              aria-label="Restricted document"
+            >
+              <Lock size={12} />
+            </span>
+          ) : null}
         </button>
         <button
           type="button"

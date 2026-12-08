@@ -8,13 +8,9 @@ import {
   validateUsername,
 } from "./auth.js";
 import { closeUserConnections } from "./collab.js";
-import {
-  getDb,
-  getSelfSignupEnabled,
-  setSelfSignupEnabled,
-  toUser,
-} from "./db.js";
+import { getDb, getSelfSignupEnabled, setSelfSignupEnabled, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
+import { notifyWorkspaceChanged } from "./events.js";
 import { hashPassword } from "./passwords.js";
 
 export const adminRouter = Router();
@@ -210,5 +206,6 @@ adminRouter.delete("/users/:id", (req, res) => {
   }
 
   closeUserConnections(target.id, "Account deleted");
+  notifyWorkspaceChanged({ reason: "account-deleted", userId: target.id });
   res.status(204).end();
 });

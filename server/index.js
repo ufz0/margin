@@ -9,6 +9,7 @@ import { attachCollab, closeCollab } from "./collab.js";
 import { DATA_DIR, DIST_DIR, HOST, PORT } from "./config.js";
 import { closeDb, getDb } from "./db.js";
 import { HttpError } from "./errors.js";
+import { eventsRouter } from "./events.js";
 import { workspaceRouter } from "./workspace.js";
 
 const app = express();
@@ -27,6 +28,7 @@ app.get("/api/health", (_req, res) => {
 app.use("/api", attachUser);
 app.use("/api/auth", authRouter);
 app.use("/api/admin", adminRouter);
+app.use("/api", eventsRouter);
 app.use("/api", workspaceRouter);
 
 // Unknown API routes stay JSON, including when the caller is not signed in.

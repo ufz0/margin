@@ -237,10 +237,10 @@ test.describe("collaboration", () => {
 
       await register(bob, bobName);
 
-      // The sidebar polls for shared workspace changes; the new doc should appear on its own.
+      // The live workspace channel makes new documents appear without a reload.
       const bobSidebar = bob.locator(".sidebar");
       const row = bobSidebar.getByText(docTitle, { exact: true });
-      await expect(row).toBeVisible({ timeout: 25_000 });
+      await expect(row).toBeVisible({ timeout: 10_000 });
       await row.click();
 
       await waitForEditorText(bob, firstLine);
@@ -256,18 +256,55 @@ test.describe("collaboration", () => {
       const caret = alice.locator(".cm-ySelectionInfo").filter({ hasText: bobName });
       await expect(caret.first()).toBeVisible({ timeout: 15_000 });
 
-      // Rename reaches Bob's sidebar through the workspace poll.
+      // Rename reaches Bob live through the workspace event stream.
       const renamed = `${docTitle} renamed`;
       await alice.locator(".doc-title").fill(renamed);
       await alice.locator(".doc-title").press("Enter");
       await expect(
         bob.locator(".sidebar").getByText(renamed, { exact: true }),
-      ).toBeVisible({ timeout: 25_000 });
+      ).toBeVisible({ timeout: 10_000 });
 
       // Reloading keeps the active document and the merged content.
       await alice.reload();
       await expect(alice.locator(".doc-title")).toHaveValue(renamed, { timeout: 15_000 });
       await waitForEditorText(alice, secondLine);
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
+  });
+
+  test("deleting a document closes it live for other open editors", async ({ browser }) => {
+    test.setTimeout(120_000);
+    const aliceName = uniqueName("e2e_delete_alice_");
+    const bobName = uniqueName("e2e_delete_bob_");
+    const docTitle = uniqueName("Delete live ");
+
+    const aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+
+    try {
+      await register(alice, aliceName);
+      await createDocument(alice, docTitle);
+      await expect(alice.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+
+      await register(bob, bobName);
+      const bobRow = bob.locator(".sidebar").getByText(docTitle, { exact: true });
+      await expect(bobRow).toBeVisible({ timeout: 10_000 });
+      await bobRow.click();
+      await expect(bob.locator(".doc-title")).toHaveValue(docTitle, { timeout: 15_000 });
+
+      await openRowMenu(alice, docTitle);
+      await alice.getByRole("menuitem", { name: "Delete", exact: true }).click();
+      const deleteDialog = alice.getByRole("dialog", { name: "Delete document" });
+      await deleteDialog.getByRole("button", { name: "Delete document" }).click();
+      await expect(deleteDialog).toBeHidden();
+
+      await expect(bob.locator(".editor-pane")).toHaveCount(0, { timeout: 10_000 });
+      await expect(bob.locator(".empty-state")).toBeVisible();
+      await expect(bob.locator(".sidebar").getByText(docTitle, { exact: true })).toHaveCount(0);
     } finally {
       await aliceContext.close();
       await bobContext.close();
@@ -678,10 +715,15 @@ test.describe("document tools", () => {
       await expect(owner.locator(".doc-title")).toHaveValue(title);
       await expect(owner.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
 
-      await guest.reload();
-      await expect(guest.locator(".app-shell")).toBeVisible({ timeout: 20_000 });
+      const ownerRow = owner
+        .locator(".sidebar .tree-row.tree-doc")
+        .filter({ hasText: title })
+        .first();
+      await expect(ownerRow.locator(".tree-lock")).toBeVisible();
+
+      // The guest is already signed in; the document appears without a reload.
       const row = guest.locator(".sidebar").getByText(title, { exact: true });
-      await expect(row).toBeVisible({ timeout: 25_000 });
+      await expect(row).toBeVisible({ timeout: 10_000 });
       await row.click();
       await expect(guest.locator(".doc-title")).toHaveValue(title, { timeout: 15_000 });
       await expect(

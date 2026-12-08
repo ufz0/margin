@@ -24,6 +24,8 @@ show exactly who is writing where.
   URL. Uploaded images are cleaned up when their Markdown reference is removed.
 - **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
   server-side and survive reconnects.
+- **Live workspace** — folder, document and permission changes appear in every open tab without a
+  refresh. Deleted documents close automatically for everyone who has them open.
 - **Live presence** — teammate avatars, usernames, colored selections, and a named caret at every
   remote cursor.
 - **Rendered markdown** — headings, emphasis, links, lists, tasks, tables, images and code render in

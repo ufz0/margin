@@ -51,6 +51,65 @@ export function useWorkspace(enabled) {
     };
   }, [enabled]);
 
+  // Push updates arrive whenever folders, documents or permissions change.
+  // The 15s poll below remains a fallback for reconnects and older browsers.
+  useEffect(() => {
+    if (!enabled || typeof EventSource === "undefined") return undefined;
+
+    let cancelled = false;
+    let timer = 0;
+    const scheduleRefresh = () => {
+      if (timer) return;
+      timer = window.setTimeout(async () => {
+        timer = 0;
+        if (cancelled) return;
+        try {
+          const data = await api("/tree");
+          if (cancelled) return;
+          setTree({ folders: data.folders ?? [], documents: data.documents ?? [] });
+          setError(null);
+        } catch {
+          // Keep the current tree; the polling fallback will retry.
+        }
+      }, 80);
+    };
+
+    const handleChange = (event) => {
+      try {
+        const change = JSON.parse(event.data);
+        const removedDocuments = new Set();
+        if (change.reason === "document-deleted" && change.documentId) {
+          removedDocuments.add(change.documentId);
+        }
+        if (change.reason === "folder-deleted") {
+          for (const documentId of change.documentIds ?? []) {
+            removedDocuments.add(documentId);
+          }
+        }
+        if (removedDocuments.size > 0) {
+          setTree((current) => ({
+            ...current,
+            documents: current.documents.filter(
+              (document) => !removedDocuments.has(document.id),
+            ),
+          }));
+        }
+      } catch {
+        // A malformed event still triggers the authoritative refresh below.
+      }
+      scheduleRefresh();
+    };
+
+    const source = new EventSource("/api/workspace/events");
+    source.addEventListener("change", handleChange);
+
+    return () => {
+      cancelled = true;
+      source.close();
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [enabled]);
+
   // Keep the shared tree fresh while the tab is visible (other people may add docs).
   useEffect(() => {
     if (!enabled) return;

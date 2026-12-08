@@ -1305,6 +1305,78 @@ test("folder permissions constrain descendants and document invite lists", async
   assert.equal(owner.id, folder.createdBy);
 });
 
+test("workspace events notify live clients and document deletion closes collaboration", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "event-owner");
+  const { client: guestClient } = await registerUser(createClient(), "event-guest");
+
+  const controller = new AbortController();
+  let collab = null;
+  let streamText = "";
+  try {
+    const events = await fetch(`${baseUrl}/api/workspace/events`, {
+      headers: { Cookie: guestClient.jar.header() },
+      signal: controller.signal,
+    });
+    assert.equal(events.status, 200, "workspace events should stream");
+    assert.match(events.headers.get("content-type"), /^text\/event-stream/);
+
+    const reader = events.body.getReader();
+    const decoder = new TextDecoder();
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          streamText += decoder.decode(value, { stream: true });
+        }
+      } catch {
+        // Aborted at the end of the test.
+      }
+    })();
+
+    const created = await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Live event document" },
+    });
+    assert.equal(created.status, 201);
+    const document = created.body.document;
+
+    await waitFor(
+      () =>
+        streamText.includes('"reason":"document-created"') &&
+        streamText.includes(document.id),
+      { label: "document-created workspace event" },
+    );
+
+    collab = await new CollabClient(document.id, guestClient.jar.header()).connect();
+    assert.equal(
+      (await ownerClient.request(`/api/documents/${document.id}`, { method: "DELETE" }))
+        .status,
+      204,
+    );
+
+    await waitFor(
+      () =>
+        streamText.includes('"reason":"document-deleted"') &&
+        streamText.includes(document.id),
+      { label: "document-deleted workspace event" },
+    );
+    const closed = await withTimeout(
+      collab.closed,
+      5000,
+      "collaboration close after document deletion",
+    );
+    assert.equal(closed.code, 4404);
+    await collab.close();
+    collab = null;
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    if (collab) await collab.close();
+  }
+});
+
 test("folders containing documents owned by someone else are protected from deletion", async () => {
   const { client: ownerClient } = await registerUser(createClient(), "folder-owner");
   const { client: memberClient } = await registerUser(createClient(), "folder-member");

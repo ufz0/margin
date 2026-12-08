@@ -14,6 +14,7 @@ import {
 } from "./collab.js";
 import { getDb, toDocument, toFolder, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
+import { notifyWorkspaceChanged } from "./events.js";
 import { requireAuth } from "./auth.js";
 import {
   MAX_IMAGE_BYTES,
@@ -343,6 +344,7 @@ workspaceRouter.post("/folders", requireAuth, (req, res) => {
     throw error;
   }
 
+  notifyWorkspaceChanged({ reason: "folder-created", folderId: folder.id });
   res.status(201).json({ folder });
 });
 
@@ -394,6 +396,7 @@ workspaceRouter.patch("/folders/:id", requireAuth, (req, res) => {
   const fresh = folderRow(existing.id);
   const folder = toFolder(fresh);
   folder.canManage = canManageFolder(fresh, req.user);
+  notifyWorkspaceChanged({ reason: "folder-updated", folderId: folder.id });
   res.json({ folder });
 });
 
@@ -431,6 +434,11 @@ workspaceRouter.delete("/folders/:id", requireAuth, async (req, res) => {
 
   // Foreign keys cascade through subfolders and their documents.
   db.prepare("DELETE FROM folders WHERE id = ?").run(existing.id);
+  notifyWorkspaceChanged({
+    reason: "folder-deleted",
+    folderId: existing.id,
+    documentIds: documents.map((row) => row.id),
+  });
   await Promise.all(documents.map((row) => deleteDocumentImages(row.id)));
   await cleanupDocumentStates(documents.map((row) => row.id));
 
@@ -495,6 +503,7 @@ workspaceRouter.patch("/folders/:id/access", requireAuth, (req, res) => {
   }
 
   pruneFolderConnections(row.id);
+  notifyWorkspaceChanged({ reason: "folder-access", folderId: row.id });
 
   const fresh = folderRow(row.id);
   const freshContext = createAccessContext(req.user);
@@ -573,6 +582,7 @@ workspaceRouter.post("/documents", requireAuth, async (req, res) => {
     throw error;
   }
 
+  notifyWorkspaceChanged({ reason: "document-created", documentId: document.id });
   res.status(201).json({ document });
 });
 
@@ -667,6 +677,7 @@ workspaceRouter.patch("/documents/:id/access", requireAuth, (req, res) => {
   }
 
   pruneDocumentConnections(row.id);
+  notifyWorkspaceChanged({ reason: "document-access", documentId: row.id });
 
   const fresh = documentRow(row.id);
   const freshContext = createAccessContext(req.user);
@@ -703,6 +714,7 @@ workspaceRouter.patch("/documents/:id", requireAuth, (req, res) => {
     if (folderId !== (existing.folder_id ?? null)) {
       pruneDocumentConnections(existing.id);
     }
+    notifyWorkspaceChanged({ reason: "document-updated", documentId: existing.id });
   }
 
   const document = documentForResponse(documentRow(existing.id), req.user);
@@ -718,6 +730,7 @@ workspaceRouter.delete("/documents/:id", requireAuth, async (req, res) => {
   }
 
   db.prepare("DELETE FROM documents WHERE id = ?").run(existing.id);
+  notifyWorkspaceChanged({ reason: "document-deleted", documentId: existing.id });
   await deleteDocumentImages(existing.id);
   await cleanupDocumentStates([existing.id]);
 
