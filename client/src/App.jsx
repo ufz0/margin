@@ -217,6 +217,7 @@ export default function App() {
         onRenameFolder={workspace.renameFolder}
         onDeleteFolder={workspace.deleteFolder}
         onMoveFolder={workspace.moveFolder}
+        onRefreshTree={workspace.refresh}
         onSignOut={handleSignOut}
       />
 

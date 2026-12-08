@@ -26,7 +26,7 @@ import { clickableLinks } from "./clickableLinks.js";
 import { applyLink, selectionFormats, toggleInlineFormat } from "./formatting.js";
 import { imageUploads, insertImageMarkdown } from "./imageSupport.js";
 import SelectionToolbar from "./SelectionToolbar.jsx";
-import AccessDialog from "./AccessDialog.jsx";
+import AccessDialog from "../components/AccessDialog.jsx";
 import ImageDialog from "./ImageDialog.jsx";
 import "./editor.css";
 
@@ -854,7 +854,8 @@ export default function EditorPane({
 
       {accessOpen ? (
         <AccessDialog
-          document={doc}
+          kind="document"
+          resource={doc}
           onClose={() => setAccessOpen(false)}
           onSaved={onAccessChanged}
         />

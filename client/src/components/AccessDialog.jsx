@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api.js";
-import { AlertCircle, Globe, Loader, Lock } from "../components/Icons.jsx";
+import { AlertCircle, Globe, Loader, Lock } from "./Icons.jsx";
 import "./access.css";
 
 function errorMessage(error) {
@@ -17,15 +17,28 @@ function initialsFor(name) {
   return clean.slice(0, 2).toUpperCase();
 }
 
-export default function AccessDialog({ document: doc, onClose, onSaved }) {
+export default function AccessDialog({
+  kind = "document",
+  resource,
+  onClose,
+  onSaved,
+}) {
+  const isFolder = kind === "folder";
+  const endpoint = isFolder ? "folders" : "documents";
+  const broadVisibility = isFolder ? "workspace" : "inherit";
+  const resourceTitle =
+    (isFolder ? resource?.name : resource?.title) ||
+    (isFolder ? "Untitled folder" : "Untitled document");
+
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
   const [people, setPeople] = useState([]);
   const [ownerId, setOwnerId] = useState(null);
   const [canManage, setCanManage] = useState(false);
+  const [parentId, setParentId] = useState(resource?.parentId ?? resource?.folderId ?? null);
   const [visibility, setVisibility] = useState(
-    doc?.visibility === "restricted" ? "restricted" : "workspace",
+    resource?.visibility === "restricted" ? "restricted" : broadVisibility,
   );
   const [selected, setSelected] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
@@ -33,19 +46,23 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
   const headingId = useId();
   const descriptionId = useId();
   const dialogRef = useRef(null);
+  const nestedInFolder = parentId != null;
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setLoadError("");
-    api(`/documents/${doc.id}/access`)
+    api(`/${endpoint}/${resource.id}/access`)
       .then((data) => {
         if (cancelled) return;
         const access = data.access ?? {};
         setPeople(access.users ?? []);
         setOwnerId(access.ownerId ?? null);
         setCanManage(Boolean(access.canManage));
-        setVisibility(access.visibility === "restricted" ? "restricted" : "workspace");
+        setParentId(access.parentId ?? access.folderId ?? null);
+        setVisibility(
+          access.visibility === "restricted" ? "restricted" : broadVisibility,
+        );
         setSelected(new Set(access.userIds ?? []));
       })
       .catch((error) => {
@@ -57,7 +74,7 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
     return () => {
       cancelled = true;
     };
-  }, [doc.id]);
+  }, [broadVisibility, endpoint, resource.id]);
 
   useEffect(() => {
     if (loading) return;
@@ -126,10 +143,10 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
     setBusy(true);
     setSaveError("");
     try {
-      const data = await api(`/documents/${doc.id}/access`, {
+      const data = await api(`/${endpoint}/${resource.id}/access`, {
         method: "PATCH",
         body: {
-          visibility,
+          visibility: visibility === "restricted" ? "restricted" : broadVisibility,
           userIds: [...selected],
         },
       });
@@ -156,9 +173,11 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
         aria-describedby={descriptionId}
         aria-busy={loading || busy || undefined}
       >
-        <h2 id={headingId}>Document access</h2>
+        <h2 id={headingId}>{isFolder ? "Folder access" : "Document access"}</h2>
         <p className="dialog-sub" id={descriptionId}>
-          Choose who can find and open “{doc.title || "Untitled document"}”.
+          {isFolder
+            ? `Choose who can see “${resourceTitle}” and the documents inside it.`
+            : `Choose who can find and open “${resourceTitle}”.`}
         </p>
 
         {loading ? (
@@ -182,31 +201,41 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
           <form onSubmit={handleSubmit}>
             <div className="dialog-body">
               <fieldset className="access-visibility">
-                <legend className="sr-only">Who can see this document?</legend>
+                <legend className="sr-only">
+                  {isFolder ? "Who can see this folder?" : "Who can see this document?"}
+                </legend>
                 <label
                   className={`access-visibility-option${
-                    visibility === "workspace" ? " is-selected" : ""
+                    visibility !== "restricted" ? " is-selected" : ""
                   }`}
                 >
                   <input
                     type="radio"
                     name="access-visibility"
-                    value="workspace"
-                    checked={visibility === "workspace"}
+                    value={broadVisibility}
+                    checked={visibility !== "restricted"}
                     onChange={() => {
-                      setVisibility("workspace");
+                      setVisibility(broadVisibility);
                       if (saveError) setSaveError("");
                     }}
                     disabled={!canManage || busy}
-                    data-autofocus={visibility === "workspace" ? true : undefined}
+                    data-autofocus={visibility !== "restricted" ? true : undefined}
                   />
                   <span className="access-visibility-icon" aria-hidden="true">
                     <Globe size={17} />
                   </span>
                   <span className="access-visibility-copy">
-                    <span className="access-visibility-title">Everyone in the workspace</span>
+                    <span className="access-visibility-title">
+                      {nestedInFolder ? "Everyone with folder access" : "Everyone in the workspace"}
+                    </span>
                     <span className="access-visibility-hint">
-                      Anyone can find and open this document.
+                      {isFolder
+                        ? nestedInFolder
+                          ? "Anyone who can open the parent folder can see this folder."
+                          : "Anyone in the workspace can see this folder."
+                        : nestedInFolder
+                          ? "Everyone who can open the folder, and nobody outside it."
+                          : "Anyone in the workspace can find and open this document."}
                     </span>
                   </span>
                 </label>
@@ -244,7 +273,13 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
               <div className="dialog-body access-people-body">
                 <p className="access-people-label">Invite people</p>
                 <p className="access-people-hint">
-                  Select who can find and open this document.
+                  {isFolder
+                    ? nestedInFolder
+                      ? "Only people with access to the parent folder are shown."
+                      : "Select who can find and open this folder."
+                    : nestedInFolder
+                      ? "Only people with access to the folder are shown."
+                      : "Select who can find and open this document."}
                 </p>
                 <div className="access-people">
                   {owner ? (
@@ -279,8 +314,13 @@ export default function AccessDialog({ document: doc, onClose, onSaved }) {
                   )}
                   {others.length === 0 ? (
                     <p className="access-people-empty">
-                      There are no other accounts yet. An administrator can create them in Admin
-                      settings.
+                      {isFolder
+                        ? nestedInFolder
+                          ? "There are no other people with access to the parent folder yet."
+                          : "There are no other accounts yet. An administrator can create them in Admin settings."
+                        : nestedInFolder
+                          ? "There are no other people with access to this folder yet."
+                          : "There are no other accounts yet. An administrator can create them in Admin settings."}
                     </p>
                   ) : null}
                 </div>

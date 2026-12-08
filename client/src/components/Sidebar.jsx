@@ -5,6 +5,7 @@ import DocumentTree, {
   folderDisplayName,
   getAncestorFolderIds,
 } from "./DocumentTree.jsx";
+import AccessDialog from "./AccessDialog.jsx";
 import SidebarDialogs from "./SidebarDialogs.jsx";
 import SidebarMenu from "./SidebarMenu.jsx";
 import {
@@ -21,6 +22,7 @@ import {
   Shield,
   Sun,
   Trash,
+  Users,
   X,
 } from "./Icons.jsx";
 import "./sidebar.css";
@@ -71,6 +73,7 @@ export default function Sidebar({
   onRenameFolder,
   onDeleteFolder,
   onMoveFolder,
+  onRefreshTree,
   onSignOut,
   onOpenAdmin,
   theme,
@@ -81,6 +84,7 @@ export default function Sidebar({
   const [dialog, setDialog] = useState(null);
   const [rowMenu, setRowMenu] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
+  const [folderAccess, setFolderAccess] = useState(null);
   const [accountMenuAnchor, setAccountMenuAnchor] = useState(null);
 
   const autoExpandedRef = useRef(null);
@@ -477,7 +481,8 @@ export default function Sidebar({
     }
 
     const name = folderDisplayName(item);
-    return [
+    const canManage = item.canManage !== false;
+    const items = [
       {
         key: "new-document",
         label: "New document here",
@@ -506,49 +511,62 @@ export default function Sidebar({
             rowMenu.trigger,
           ),
       },
-      { key: "edit-separator", separator: true },
-      {
-        key: "rename",
-        label: "Rename",
-        icon: Pencil,
-        onSelect: () =>
-          openDialog(
-            {
-              type: "rename-folder",
-              id: item.id,
-              name: name,
-            },
-            rowMenu.trigger,
-          ),
-      },
-      {
-        key: "move",
-        label: "Move to…",
-        icon: Move,
-        onSelect: () =>
-          openDialog(
-            {
-              type: "move-folder",
-              id: item.id,
-              name,
-              parentId: item.parentId ?? null,
-            },
-            rowMenu.trigger,
-          ),
-      },
-      { key: "delete-separator", separator: true },
-      {
-        key: "delete",
-        label: "Delete folder",
-        icon: Trash,
-        danger: true,
-        onSelect: () =>
-          openDialog(
-            { type: "delete-folder", id: item.id, name },
-            rowMenu.trigger,
-          ),
-      },
     ];
+
+    if (canManage) {
+      items.push(
+        { key: "folder-access-separator", separator: true },
+        {
+          key: "folder-access",
+          label: "Access…",
+          icon: Users,
+          onSelect: () => setFolderAccess(item),
+        },
+        {
+          key: "rename",
+          label: "Rename",
+          icon: Pencil,
+          onSelect: () =>
+            openDialog(
+              {
+                type: "rename-folder",
+                id: item.id,
+                name,
+              },
+              rowMenu.trigger,
+            ),
+        },
+        {
+          key: "move",
+          label: "Move to…",
+          icon: Move,
+          onSelect: () =>
+            openDialog(
+              {
+                type: "move-folder",
+                id: item.id,
+                name,
+                parentId: item.parentId ?? null,
+              },
+              rowMenu.trigger,
+            ),
+        },
+        { key: "delete-separator", separator: true },
+        {
+          key: "delete",
+          label: "Delete folder",
+          icon: Trash,
+          danger: true,
+          onSelect: () =>
+            openDialog(
+              { type: "delete-folder", id: item.id, name },
+              rowMenu.trigger,
+            ),
+        },
+      );
+    }
+
+    return items;
   }, [rowMenu, openDialog]);
 
   const toggleAccountMenu = useCallback((event) => {
@@ -805,6 +823,15 @@ export default function Sidebar({
           onDeleteFolder={onDeleteFolder}
           onMoveDocument={handleMoveDocument}
           onMoveFolder={handleMoveFolder}
+        />
+      ) : null}
+
+      {folderAccess ? (
+        <AccessDialog
+          kind="folder"
+          resource={folderAccess}
+          onClose={() => setFolderAccess(null)}
+          onSaved={onRefreshTree}
         />
       ) : null}
     </>

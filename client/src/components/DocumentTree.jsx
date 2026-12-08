@@ -4,6 +4,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Lock,
   MoreHorizontal,
 } from "./Icons.jsx";
 
@@ -241,6 +242,11 @@ function FolderNode({
             {expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
           </span>
           <span className="tree-label">{name}</span>
+          {folder.visibility === "restricted" ? (
+            <span className="tree-lock" title="Restricted folder" aria-label="Restricted folder">
+              <Lock size={12} />
+            </span>
+          ) : null}
         </button>
         <button
           type="button"

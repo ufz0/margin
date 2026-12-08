@@ -1092,6 +1092,219 @@ test("creating a restricted document can invite existing people immediately", as
   assert.deepEqual(access.body.access.userIds, [guest.id]);
 });
 
+test("folder permissions constrain descendants and document invite lists", async () => {
+  const { client: ownerClient, user: owner } = await registerUser(
+    createClient(),
+    "folder-acl-owner",
+  );
+  const { client: aliceClient, user: alice } = await registerUser(
+    createClient(),
+    "folder-acl-alice",
+  );
+  const { client: bobClient, user: bob } = await registerUser(
+    createClient(),
+    "folder-acl-bob",
+  );
+
+  const folder = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Restricted folder", parentId: null },
+    })
+  ).body.folder;
+  assert.equal(folder.visibility, "workspace");
+  assert.equal(folder.canManage, true);
+
+  const restricted = await ownerClient.request(`/api/folders/${folder.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [alice.id] },
+  });
+  assert.equal(restricted.status, 200, JSON.stringify(restricted.body));
+  assert.equal(restricted.body.access.visibility, "restricted");
+  assert.deepEqual(restricted.body.access.userIds, [alice.id]);
+
+  const aliceFolders = (await aliceClient.request("/api/tree")).body.folders;
+  const aliceFolder = aliceFolders.find((item) => item.id === folder.id);
+  assert.ok(aliceFolder);
+  assert.equal(aliceFolder.canManage, false);
+  assert.equal(
+    (await bobClient.request("/api/tree")).body.folders.some(
+      (item) => item.id === folder.id,
+    ),
+    false,
+  );
+  assert.equal((await bobClient.request(`/api/folders/${folder.id}/access`)).status, 404);
+  assert.equal(
+    (
+      await aliceClient.request(`/api/folders/${folder.id}/access`, {
+        method: "PATCH",
+        body: { visibility: "workspace", userIds: [] },
+      })
+    ).status,
+    403,
+  );
+
+  const child = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Child folder", parentId: folder.id },
+    })
+  ).body.folder;
+  assert.equal(
+    (await bobClient.request("/api/tree")).body.folders.some(
+      (item) => item.id === child.id,
+    ),
+    false,
+  );
+  assert.equal(
+    (
+      await bobClient.request("/api/folders", {
+        method: "POST",
+        body: { name: "Forbidden child", parentId: folder.id },
+      })
+    ).status,
+    404,
+  );
+
+  const document = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Inherited document", folderId: folder.id },
+    })
+  ).body.document;
+  assert.equal(document.visibility, "inherit");
+  assert.equal(
+    (await bobClient.request("/api/tree")).body.documents.some(
+      (item) => item.id === document.id,
+    ),
+    false,
+  );
+  assert.equal((await bobClient.request(`/api/documents/${document.id}`)).status, 404);
+  assert.equal(
+    (
+      await bobClient.request("/api/documents", {
+        method: "POST",
+        body: { title: "Forbidden document", folderId: folder.id },
+      })
+    ).status,
+    404,
+  );
+
+  const accessibleDocument = await aliceClient.request(`/api/documents/${document.id}`);
+  assert.equal(accessibleDocument.status, 200);
+  assert.equal(accessibleDocument.body.document.canManage, false);
+
+  const documentAccess = await ownerClient.request(
+    `/api/documents/${document.id}/access`,
+  );
+  assert.equal(documentAccess.status, 200);
+  assert.ok(documentAccess.body.access.users.some((user) => user.id === alice.id));
+  assert.equal(
+    documentAccess.body.access.users.some((user) => user.id === bob.id),
+    false,
+    "document invite list must only contain people with folder access",
+  );
+
+  assert.equal(
+    (
+      await ownerClient.request(`/api/documents/${document.id}/access`, {
+        method: "PATCH",
+        body: { visibility: "restricted", userIds: [bob.id] },
+      })
+    ).status,
+    400,
+    "someone outside the folder cannot be invited to the document",
+  );
+
+  const aliceOnly = await ownerClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [alice.id] },
+  });
+  assert.equal(aliceOnly.status, 200);
+  assert.equal((await aliceClient.request(`/api/documents/${document.id}`)).status, 200);
+  assert.equal((await bobClient.request(`/api/documents/${document.id}`)).status, 404);
+
+  const everyone = await ownerClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "workspace", userIds: [alice.id] },
+  });
+  assert.equal(everyone.status, 200);
+  assert.equal(
+    (await bobClient.request("/api/tree")).body.documents.some(
+      (item) => item.id === document.id,
+    ),
+    false,
+    "everyone in a restricted folder still excludes people outside the folder",
+  );
+
+  const bobGranted = await ownerClient.request(`/api/folders/${folder.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [alice.id, bob.id] },
+  });
+  assert.equal(bobGranted.status, 200);
+  const bobTree = await bobClient.request("/api/tree");
+  assert.ok(bobTree.body.folders.some((item) => item.id === folder.id));
+  assert.ok(bobTree.body.folders.some((item) => item.id === child.id));
+  assert.ok(bobTree.body.documents.some((item) => item.id === document.id));
+  assert.equal((await bobClient.request(`/api/documents/${document.id}`)).status, 200);
+
+  const childRestricted = await ownerClient.request(`/api/folders/${child.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [alice.id] },
+  });
+  assert.equal(childRestricted.status, 200);
+  assert.equal(
+    (await bobClient.request("/api/tree")).body.folders.some(
+      (item) => item.id === child.id,
+    ),
+    false,
+  );
+
+  const inheritedAgain = await ownerClient.request(
+    `/api/documents/${document.id}/access`,
+    {
+      method: "PATCH",
+      body: { visibility: "inherit", userIds: [] },
+    },
+  );
+  assert.equal(inheritedAgain.status, 200);
+
+  const adminTree = await adminSession.client.request("/api/tree");
+  assert.ok(adminTree.body.folders.some((item) => item.id === folder.id));
+  assert.ok(adminTree.body.documents.some((item) => item.id === document.id));
+
+  let bobCollab = null;
+  try {
+    bobCollab = await new CollabClient(document.id, bobClient.jar.header()).connect();
+    const revoked = await ownerClient.request(`/api/folders/${folder.id}/access`, {
+      method: "PATCH",
+      body: { visibility: "restricted", userIds: [alice.id] },
+    });
+    assert.equal(revoked.status, 200);
+    const closed = await withTimeout(
+      bobCollab.closed,
+      5000,
+      "folder access removal closes collaboration",
+    );
+    assert.equal(closed.code, 4403);
+    await bobCollab.close();
+    bobCollab = null;
+  } finally {
+    if (bobCollab) await bobCollab.close();
+  }
+
+  const afterRevoke = await bobClient.request("/api/tree");
+  assert.equal(
+    afterRevoke.body.folders.some((item) => item.id === folder.id),
+    false,
+  );
+  assert.equal(
+    afterRevoke.body.documents.some((item) => item.id === document.id),
+    false,
+  );
+  assert.equal(owner.id, folder.createdBy);
+});
+
 test("folders containing documents owned by someone else are protected from deletion", async () => {
   const { client: ownerClient } = await registerUser(createClient(), "folder-owner");
   const { client: memberClient } = await registerUser(createClient(), "folder-member");

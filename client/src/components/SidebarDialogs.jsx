@@ -153,7 +153,7 @@ export default function SidebarDialogs({
     dialog.type === "rename-document" || dialog.type === "rename-folder" ? dialog.name ?? "" : "",
   );
   const [destination, setDestination] = useState(() => initialDestination(dialog, folderOptions));
-  const [visibility, setVisibility] = useState("workspace");
+  const [visibility, setVisibility] = useState("inherit");
   const [people, setPeople] = useState([]);
   const [peopleLoaded, setPeopleLoaded] = useState(false);
   const [peopleLoading, setPeopleLoading] = useState(false);
@@ -183,12 +183,14 @@ export default function SidebarDialogs({
     }
 
     let cancelled = false;
+    const folderId = dialog.folderId ?? null;
     setPeopleLoading(true);
     setPeopleError("");
-    api("/users")
+    const path = folderId ? `/folders/${folderId}/access` : "/users";
+    api(path)
       .then((data) => {
         if (cancelled) return;
-        setPeople(data.users ?? []);
+        setPeople(folderId ? data.access?.users ?? [] : data.users ?? []);
         setPeopleLoaded(true);
       })
       .catch((loadError) => {
@@ -201,10 +203,13 @@ export default function SidebarDialogs({
     return () => {
       cancelled = true;
     };
-  }, [dialog.type, visibility, peopleLoaded]);
+  }, [dialog.type, dialog.folderId, visibility, peopleLoaded]);
 
   const otherPeople = useMemo(
-    () => people.filter((person) => person.id !== currentUser?.id),
+    () =>
+      people.filter(
+        (person) => person.id !== currentUser?.id && !person.disabled,
+      ),
     [people, currentUser?.id],
   );
 
@@ -406,16 +411,16 @@ export default function SidebarDialogs({
                 <legend>Who can see this?</legend>
                 <label
                   className={`sidebar-access-option${
-                    visibility === "workspace" ? " is-selected" : ""
+                    visibility !== "restricted" ? " is-selected" : ""
                   }`}
                 >
                   <input
                     type="radio"
                     name="document-visibility"
-                    value="workspace"
-                    checked={visibility === "workspace"}
+                    value="inherit"
+                    checked={visibility !== "restricted"}
                     onChange={() => {
-                      setVisibility("workspace");
+                      setVisibility("inherit");
                       if (error) setError(null);
                     }}
                     disabled={busy}
@@ -424,8 +429,16 @@ export default function SidebarDialogs({
                     <Users size={16} />
                   </span>
                   <span className="sidebar-access-copy">
-                    <span className="sidebar-access-title">Everyone in the workspace</span>
-                    <span className="sidebar-access-hint">Anyone can find and open it.</span>
+                    <span className="sidebar-access-title">
+                      {dialog.folderId
+                        ? "Everyone with folder access"
+                        : "Everyone in the workspace"}
+                    </span>
+                    <span className="sidebar-access-hint">
+                      {dialog.folderId
+                        ? "Uses the folder’s access; nobody outside the folder can see it."
+                        : "Anyone can find and open it."}
+                    </span>
                   </span>
                 </label>
                 <label
@@ -460,7 +473,9 @@ export default function SidebarDialogs({
                 <fieldset className="sidebar-invite-fieldset">
                   <legend>Invite people</legend>
                   <p className="sidebar-invite-hint">
-                    Select the people who should be able to find and open this document.
+                    {dialog.folderId
+                      ? "Only people with access to the folder are shown."
+                      : "Select the people who should be able to find and open this document."}
                   </p>
 
                   {peopleLoading ? (
@@ -475,8 +490,9 @@ export default function SidebarDialogs({
                     </div>
                   ) : otherPeople.length === 0 ? (
                     <p className="sidebar-invite-empty">
-                      There are no other accounts yet. An administrator can create accounts in
-                      Admin settings.
+                      {dialog.folderId
+                        ? "There are no other people with access to this folder yet."
+                        : "There are no other accounts yet. An administrator can create accounts in Admin settings."}
                     </p>
                   ) : (
                     <div className="sidebar-invite-list">

@@ -31,17 +31,26 @@ const SCHEMA = `
     name TEXT NOT NULL,
     parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
     created_by TEXT NOT NULL REFERENCES users(id),
+    visibility TEXT NOT NULL DEFAULT 'workspace',
     created_at INTEGER NOT NULL
   );
 
   CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
+
+  CREATE TABLE IF NOT EXISTS folder_access (
+    folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (folder_id, user_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_folder_access_user ON folder_access(user_id);
 
   CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     folder_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
     created_by TEXT NOT NULL REFERENCES users(id),
-    visibility TEXT NOT NULL DEFAULT 'workspace',
+    visibility TEXT NOT NULL DEFAULT 'inherit',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -103,6 +112,13 @@ export function getDb() {
     );
   }
 
+  const folderColumns = db.prepare("PRAGMA table_info(folders)").all();
+  if (!folderColumns.some((column) => column.name === "visibility")) {
+    db.exec(
+      "ALTER TABLE folders ADD COLUMN visibility TEXT NOT NULL DEFAULT 'workspace'",
+    );
+  }
+
   // Self-signup is on until an administrator turns it off.
   db.prepare(
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('self_signup_enabled', 'true')",
@@ -149,13 +165,18 @@ export function setSelfSignupEnabled(enabled, db = getDb()) {
 
 export function toFolder(row) {
   if (!row) return null;
-  return {
+  const folder = {
     id: row.id,
     name: row.name,
     parentId: row.parent_id ?? null,
     createdBy: row.created_by,
     createdAt: row.created_at,
+    visibility: row.visibility === "restricted" ? "restricted" : "workspace",
   };
+  if (row.can_manage !== undefined && row.can_manage !== null) {
+    folder.canManage = Boolean(row.can_manage);
+  }
+  return folder;
 }
 
 export function toDocument(row) {
@@ -167,7 +188,10 @@ export function toDocument(row) {
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    visibility: row.visibility === "restricted" ? "restricted" : "workspace",
+    visibility:
+      row.visibility === "restricted" || row.visibility === "inherit"
+        ? row.visibility
+        : "workspace",
   };
   if (row.can_manage !== undefined && row.can_manage !== null) {
     document.canManage = Boolean(row.can_manage);

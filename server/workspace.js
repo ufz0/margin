@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
 import express, { Router } from "express";
 import {
-  canAccessDocument,
   canManageDocument,
-  normalizeVisibility,
+  canManageFolder,
+  createAccessContext,
+  normalizeDocumentVisibility,
+  normalizeFolderVisibility,
 } from "./access.js";
-import { deleteDocumentState, pruneDocumentConnections } from "./collab.js";
+import {
+  deleteDocumentState,
+  pruneDocumentConnections,
+  pruneFolderConnections,
+} from "./collab.js";
 import { getDb, toDocument, toFolder, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
 import { requireAuth } from "./auth.js";
@@ -20,30 +26,50 @@ import { writeTextDocumentState } from "./ydoc.js";
 const MAX_NAME_LENGTH = 80;
 const DOCUMENT_COLUMNS =
   "d.id, d.title, d.folder_id, d.created_by, d.created_at, d.updated_at, d.visibility";
+const FOLDER_COLUMNS =
+  "f.id, f.name, f.parent_id, f.created_by, f.visibility, f.created_at";
 
 export const workspaceRouter = Router();
 
-function documentRow(documentId, user) {
+function documentRow(documentId) {
   return getDb()
-    .prepare(
-      `SELECT ${DOCUMENT_COLUMNS},
-              CASE WHEN d.created_by = ? OR ? = 1 THEN 1 ELSE 0 END AS can_manage
-       FROM documents d
-       WHERE d.id = ?`,
-    )
-    .get(user.id, user.isAdmin ? 1 : 0, documentId);
+    .prepare(`SELECT ${DOCUMENT_COLUMNS} FROM documents d WHERE d.id = ?`)
+    .get(documentId);
 }
 
-function accessibleDocumentRow(documentId, user) {
-  const row = documentRow(documentId, user);
+function folderRow(folderId) {
+  return getDb()
+    .prepare(`SELECT ${FOLDER_COLUMNS} FROM folders f WHERE f.id = ?`)
+    .get(folderId);
+}
+
+function accessibleDocumentRow(documentId, user, context = createAccessContext(user)) {
+  const row = documentRow(documentId);
   if (!row) return null;
-  return canAccessDocument(row, user) ? row : null;
+  return context.canAccessDocument(row, user) ? row : null;
 }
 
-function readVisibility(value, fallback = "workspace") {
-  const visibility = normalizeVisibility(value, fallback);
+function accessibleFolderRow(folderId, user, context = createAccessContext(user)) {
+  const row = folderRow(folderId);
+  if (!row) return null;
+  return context.canAccessFolder(folderId, user) ? row : null;
+}
+
+function readDocumentVisibility(value, fallback = "inherit") {
+  const visibility = normalizeDocumentVisibility(value, fallback);
   if (!visibility) {
-    throw new HttpError(400, 'Access must be either "workspace" or "restricted".');
+    throw new HttpError(
+      400,
+      'Document access must be "inherit", "workspace" or "restricted".',
+    );
+  }
+  return visibility;
+}
+
+function readFolderVisibility(value, fallback = "workspace") {
+  const visibility = normalizeFolderVisibility(value, fallback);
+  if (!visibility) {
+    throw new HttpError(400, 'Folder access must be "workspace" or "restricted".');
   }
   return visibility;
 }
@@ -77,29 +103,56 @@ function readUserIds(value) {
   return ids;
 }
 
-function accessPayload(row, user) {
-  const db = getDb();
-  const userIds = db
-    .prepare("SELECT user_id FROM document_access WHERE document_id = ?")
-    .all(row.id)
-    .map((grant) => grant.user_id)
-    .filter((userId) => userId !== row.created_by);
-  const users = db
-    .prepare(
-      `SELECT id, username, color, is_admin, is_disabled, created_at
-       FROM users
-       ORDER BY created_at ASC, username COLLATE NOCASE ASC`,
-    )
-    .all()
-    .map(toUser);
+function readEligibleUserIds(value, eligibleUsers, message) {
+  const ids = readUserIds(value);
+  const allowed = new Set(eligibleUsers.map((row) => row.id));
+  if (ids.some((id) => !allowed.has(id))) {
+    throw new HttpError(400, message);
+  }
+  return ids;
+}
+
+function documentAccessPayload(row, user, context) {
+  const userIds = context.documentGrants.get(row.id)
+    ? [...context.documentGrants.get(row.id)]
+    : [];
+  const users = context.eligibleUsersForDocument(row).map(toUser);
+
+  return {
+    visibility:
+      row.visibility === "restricted" || row.visibility === "inherit"
+        ? row.visibility
+        : "workspace",
+    ownerId: row.created_by,
+    folderId: row.folder_id ?? null,
+    canManage: canManageDocument(row, user),
+    userIds: userIds.filter((userId) => userId !== row.created_by),
+    users,
+  };
+}
+
+function folderAccessPayload(row, user, context) {
+  const userIds = context.folderGrants.get(row.id)
+    ? [...context.folderGrants.get(row.id)]
+    : [];
+  const eligible = row.parent_id
+    ? context.usersWithFolderAccess(row.parent_id)
+    : context.activeUsers();
 
   return {
     visibility: row.visibility === "restricted" ? "restricted" : "workspace",
     ownerId: row.created_by,
-    canManage: canManageDocument(row, user),
-    userIds,
-    users,
+    parentId: row.parent_id ?? null,
+    canManage: canManageFolder(row, user),
+    userIds: userIds.filter((userId) => userId !== row.created_by),
+    users: eligible.map(toUser),
   };
+}
+
+function documentForResponse(row, user) {
+  const document = toDocument(row);
+  document.canManage = canManageDocument(row, user);
+  return document;
 }
 
 function readName(value, label) {
@@ -198,32 +251,33 @@ async function cleanupDocumentStates(documentIds) {
 
 workspaceRouter.get("/tree", requireAuth, (req, res) => {
   const db = getDb();
-  const userId = req.user.id;
-  const admin = req.user.isAdmin ? 1 : 0;
+  const context = createAccessContext(req.user);
   const folders = db
     .prepare(
-      `SELECT id, name, parent_id, created_by, created_at
+      `SELECT id, name, parent_id, created_by, visibility, created_at
        FROM folders
        ORDER BY name COLLATE NOCASE ASC, created_at ASC`,
     )
     .all()
-    .map(toFolder);
+    .filter((row) => context.canAccessFolder(row.id, req.user))
+    .map((row) => {
+      const folder = toFolder(row);
+      folder.canManage = canManageFolder(row, req.user);
+      return folder;
+    });
   const documents = db
     .prepare(
-      `SELECT ${DOCUMENT_COLUMNS},
-              CASE WHEN d.created_by = ? OR ? = 1 THEN 1 ELSE 0 END AS can_manage
+      `SELECT ${DOCUMENT_COLUMNS}
        FROM documents d
-       WHERE d.created_by = ?
-          OR ? = 1
-          OR d.visibility = 'workspace'
-          OR EXISTS (
-               SELECT 1 FROM document_access da
-               WHERE da.document_id = d.id AND da.user_id = ?
-             )
        ORDER BY d.updated_at DESC, d.created_at DESC`,
     )
-    .all(userId, admin, userId, admin, userId)
-    .map(toDocument);
+    .all()
+    .filter((row) => context.canAccessDocument(row, req.user))
+    .map((row) => {
+      const document = toDocument(row);
+      document.canManage = canManageDocument(row, req.user);
+      return document;
+    });
 
   res.json({ folders, documents });
 });
@@ -231,7 +285,24 @@ workspaceRouter.get("/tree", requireAuth, (req, res) => {
 workspaceRouter.post("/folders", requireAuth, (req, res) => {
   const name = readName(req.body?.name, "Folder name");
   const parentId = readParentId(req.body);
+  const visibility = readFolderVisibility(req.body?.visibility);
+  const context = createAccessContext(req.user);
   assertFolderExists(parentId, "Parent folder not found.");
+  if (parentId !== null && !context.canAccessFolder(parentId, req.user)) {
+    throw new HttpError(404, "Parent folder not found.");
+  }
+
+  const eligible = parentId
+    ? context.usersWithFolderAccess(parentId)
+    : context.activeUsers();
+  const userIds =
+    req.body && Object.hasOwn(req.body, "userIds")
+      ? readEligibleUserIds(
+          req.body.userIds,
+          eligible,
+          "Only people with access to the parent folder can be selected.",
+        ).filter((userId) => userId !== req.user.id)
+      : [];
 
   const folder = {
     id: randomUUID(),
@@ -239,29 +310,52 @@ workspaceRouter.post("/folders", requireAuth, (req, res) => {
     parentId,
     createdBy: req.user.id,
     createdAt: Date.now(),
+    visibility,
+    canManage: true,
   };
 
-  getDb()
-    .prepare(
-      "INSERT INTO folders (id, name, parent_id, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
-    )
-    .run(
+  const db = getDb();
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare(
+      `INSERT INTO folders
+         (id, name, parent_id, created_by, visibility, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
       folder.id,
       folder.name,
       folder.parentId,
       folder.createdBy,
+      folder.visibility,
       folder.createdAt,
     );
+    const grant = db.prepare(
+      "INSERT INTO folder_access (folder_id, user_id) VALUES (?, ?)",
+    );
+    for (const userId of userIds) grant.run(folder.id, userId);
+    db.exec("COMMIT");
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // The transaction may already be rolled back by SQLite.
+    }
+    throw error;
+  }
 
   res.status(201).json({ folder });
 });
 
 workspaceRouter.patch("/folders/:id", requireAuth, (req, res) => {
   const db = getDb();
-  const existing = db
-    .prepare("SELECT id, name, parent_id, created_by, created_at FROM folders WHERE id = ?")
-    .get(req.params.id);
-  if (!existing) throw new HttpError(404, "Folder not found.");
+  const context = createAccessContext(req.user);
+  const existing = folderRow(req.params.id);
+  if (!existing || !context.canAccessFolder(existing.id, req.user)) {
+    throw new HttpError(404, "Folder not found.");
+  }
+  if (!canManageFolder(existing, req.user)) {
+    throw new HttpError(403, "Only the owner or an administrator can change this folder.");
+  }
 
   let name = existing.name;
   let parentId = existing.parent_id ?? null;
@@ -275,6 +369,9 @@ workspaceRouter.patch("/folders/:id", requireAuth, (req, res) => {
   if (req.body && Object.hasOwn(req.body, "parentId")) {
     const nextParentId = readParentId(req.body, { optional: true });
     assertFolderExists(nextParentId, "Parent folder not found.");
+    if (nextParentId !== null && !context.canAccessFolder(nextParentId, req.user)) {
+      throw new HttpError(404, "Parent folder not found.");
+    }
     if (wouldCreateCycle(existing.id, nextParentId)) {
       throw new HttpError(
         400,
@@ -291,19 +388,25 @@ workspaceRouter.patch("/folders/:id", requireAuth, (req, res) => {
       parentId,
       existing.id,
     );
+    if (parentId !== (existing.parent_id ?? null)) pruneFolderConnections(existing.id);
   }
 
-  const folder = db
-    .prepare("SELECT id, name, parent_id, created_by, created_at FROM folders WHERE id = ?")
-    .get(existing.id);
-
-  res.json({ folder: toFolder(folder) });
+  const fresh = folderRow(existing.id);
+  const folder = toFolder(fresh);
+  folder.canManage = canManageFolder(fresh, req.user);
+  res.json({ folder });
 });
 
 workspaceRouter.delete("/folders/:id", requireAuth, async (req, res) => {
   const db = getDb();
-  const existing = db.prepare("SELECT id FROM folders WHERE id = ?").get(req.params.id);
-  if (!existing) throw new HttpError(404, "Folder not found.");
+  const context = createAccessContext(req.user);
+  const existing = folderRow(req.params.id);
+  if (!existing || !context.canAccessFolder(existing.id, req.user)) {
+    throw new HttpError(404, "Folder not found.");
+  }
+  if (!canManageFolder(existing, req.user)) {
+    throw new HttpError(403, "Only the owner or an administrator can delete this folder.");
+  }
 
   const documents = db
     .prepare(
@@ -334,15 +437,91 @@ workspaceRouter.delete("/folders/:id", requireAuth, async (req, res) => {
   res.status(204).end();
 });
 
+workspaceRouter.get("/folders/:id/access", requireAuth, (req, res) => {
+  const context = createAccessContext(req.user);
+  const row = folderRow(req.params.id);
+  if (!row || !context.canAccessFolder(row.id, req.user)) {
+    throw new HttpError(404, "Folder not found.");
+  }
+  res.json({ access: folderAccessPayload(row, req.user, context) });
+});
+
+workspaceRouter.patch("/folders/:id/access", requireAuth, (req, res) => {
+  const db = getDb();
+  const context = createAccessContext(req.user);
+  const row = folderRow(req.params.id);
+  if (!row || !context.canAccessFolder(row.id, req.user)) {
+    throw new HttpError(404, "Folder not found.");
+  }
+  if (!canManageFolder(row, req.user)) {
+    throw new HttpError(403, "Only the owner or an administrator can change folder access.");
+  }
+
+  const visibility = readFolderVisibility(
+    req.body?.visibility,
+    row.visibility ?? "workspace",
+  );
+  const userIds = Object.hasOwn(req.body ?? {}, "userIds")
+    ? readEligibleUserIds(
+        req.body.userIds,
+        row.parent_id
+          ? context.usersWithFolderAccess(row.parent_id)
+          : context.activeUsers(),
+        "Only people with access to the parent folder can be selected.",
+      ).filter((userId) => userId !== row.created_by)
+    : null;
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare("UPDATE folders SET visibility = ? WHERE id = ?").run(
+      visibility,
+      row.id,
+    );
+    if (userIds !== null) {
+      db.prepare("DELETE FROM folder_access WHERE folder_id = ?").run(row.id);
+      const insert = db.prepare(
+        "INSERT INTO folder_access (folder_id, user_id) VALUES (?, ?)",
+      );
+      for (const userId of userIds) insert.run(row.id, userId);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // The transaction may already be rolled back by SQLite.
+    }
+    throw error;
+  }
+
+  pruneFolderConnections(row.id);
+
+  const fresh = folderRow(row.id);
+  const freshContext = createAccessContext(req.user);
+  res.json({ access: folderAccessPayload(fresh, req.user, freshContext) });
+});
+
 workspaceRouter.post("/documents", requireAuth, async (req, res) => {
   const { title, content } = newDocumentTitle(req.body?.title);
   const folderId = readFolderId(req.body);
-  const visibility = readVisibility(req.body?.visibility);
+  const visibility = readDocumentVisibility(req.body?.visibility);
+  const context = createAccessContext(req.user);
+  assertFolderExists(folderId, "Folder not found.");
+  if (folderId !== null && !context.canAccessFolder(folderId, req.user)) {
+    throw new HttpError(404, "Folder not found.");
+  }
+
+  const eligible = folderId
+    ? context.usersWithFolderAccess(folderId)
+    : context.activeUsers();
   const userIds =
     req.body && Object.hasOwn(req.body, "userIds")
-      ? readUserIds(req.body.userIds).filter((userId) => userId !== req.user.id)
+      ? readEligibleUserIds(
+          req.body.userIds,
+          eligible,
+          "Only people with access to the folder can be selected.",
+        ).filter((userId) => userId !== req.user.id)
       : [];
-  assertFolderExists(folderId, "Folder not found.");
 
   const now = Date.now();
   const document = {
@@ -400,7 +579,7 @@ workspaceRouter.post("/documents", requireAuth, async (req, res) => {
 workspaceRouter.get("/documents/:id", requireAuth, (req, res) => {
   const row = accessibleDocumentRow(req.params.id, req.user);
   if (!row) throw new HttpError(404, "Document not found.");
-  res.json({ document: toDocument(row) });
+  res.json({ document: documentForResponse(row, req.user) });
 });
 
 workspaceRouter.post(
@@ -434,22 +613,31 @@ workspaceRouter.get("/documents/:id/images/:filename", requireAuth, async (req, 
 });
 
 workspaceRouter.get("/documents/:id/access", requireAuth, (req, res) => {
-  const row = accessibleDocumentRow(req.params.id, req.user);
+  const context = createAccessContext(req.user);
+  const row = accessibleDocumentRow(req.params.id, req.user, context);
   if (!row) throw new HttpError(404, "Document not found.");
-  res.json({ access: accessPayload(row, req.user) });
+  res.json({ access: documentAccessPayload(row, req.user, context) });
 });
 
 workspaceRouter.patch("/documents/:id/access", requireAuth, (req, res) => {
   const db = getDb();
-  const row = accessibleDocumentRow(req.params.id, req.user);
+  const context = createAccessContext(req.user);
+  const row = accessibleDocumentRow(req.params.id, req.user, context);
   if (!row) throw new HttpError(404, "Document not found.");
   if (!canManageDocument(row, req.user)) {
     throw new HttpError(403, "Only the owner or an administrator can change access.");
   }
 
-  const visibility = readVisibility(req.body?.visibility, row.visibility ?? "workspace");
+  const visibility = readDocumentVisibility(
+    req.body?.visibility,
+    row.visibility ?? "inherit",
+  );
   const userIds = Object.hasOwn(req.body ?? {}, "userIds")
-    ? readUserIds(req.body.userIds)
+    ? readEligibleUserIds(
+        req.body.userIds,
+        context.eligibleUsersForDocument(row),
+        "Only people with access to the folder can be selected.",
+      )
     : null;
 
   db.exec("BEGIN IMMEDIATE");
@@ -480,13 +668,15 @@ workspaceRouter.patch("/documents/:id/access", requireAuth, (req, res) => {
 
   pruneDocumentConnections(row.id);
 
-  const fresh = documentRow(row.id, req.user);
-  res.json({ access: accessPayload(fresh, req.user) });
+  const fresh = documentRow(row.id);
+  const freshContext = createAccessContext(req.user);
+  res.json({ access: documentAccessPayload(fresh, req.user, freshContext) });
 });
 
 workspaceRouter.patch("/documents/:id", requireAuth, (req, res) => {
   const db = getDb();
-  const existing = accessibleDocumentRow(req.params.id, req.user);
+  const context = createAccessContext(req.user);
+  const existing = accessibleDocumentRow(req.params.id, req.user, context);
   if (!existing) throw new HttpError(404, "Document not found.");
 
   let title = existing.title;
@@ -501,16 +691,22 @@ workspaceRouter.patch("/documents/:id", requireAuth, (req, res) => {
   if (req.body && Object.hasOwn(req.body, "folderId")) {
     folderId = readFolderId(req.body, { optional: true });
     assertFolderExists(folderId, "Folder not found.");
+    if (folderId !== null && !context.canAccessFolder(folderId, req.user)) {
+      throw new HttpError(404, "Folder not found.");
+    }
     changed = true;
   }
 
   if (changed) {
     db.prepare("UPDATE documents SET title = ?, folder_id = ?, updated_at = ? WHERE id = ?")
       .run(title, folderId, Date.now(), existing.id);
+    if (folderId !== (existing.folder_id ?? null)) {
+      pruneDocumentConnections(existing.id);
+    }
   }
 
-  const document = documentRow(existing.id, req.user);
-  res.json({ document: toDocument(document) });
+  const document = documentForResponse(documentRow(existing.id), req.user);
+  res.json({ document });
 });
 
 workspaceRouter.delete("/documents/:id", requireAuth, async (req, res) => {

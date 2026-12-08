@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { canAccessDocument } from "./access.js";
+import { createAccessContext } from "./access.js";
 import { authenticateUpgrade } from "./auth.js";
 import { getDb } from "./db.js";
 import { cleanupDocumentImages } from "./images.js";
@@ -353,17 +353,37 @@ export function pruneDocumentConnections(documentId) {
   if (!room) return;
 
   const row = getDb()
-    .prepare("SELECT id, created_by, visibility FROM documents WHERE id = ?")
+    .prepare(
+      "SELECT id, folder_id, created_by, visibility FROM documents WHERE id = ?",
+    )
     .get(documentId);
+  const context = createAccessContext();
 
   for (const [ws, user] of room.users) {
-    if (row && canAccessDocument(row, user)) continue;
+    if (row && context.canAccessDocument(row, user)) continue;
     try {
       ws.close(row ? 4403 : 4404, row ? "Access removed" : "Document not found");
     } catch {
       // The close handler will clean the connection up.
     }
   }
+}
+
+/** Re-evaluates every open document inside a folder after its ACL changes. */
+export function pruneFolderConnections(folderId) {
+  const db = getDb();
+  const documents = db
+    .prepare(
+      `WITH RECURSIVE subtree(id) AS (
+         SELECT id FROM folders WHERE id = ?
+         UNION ALL
+         SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
+       )
+       SELECT d.id FROM documents d JOIN subtree s ON d.folder_id = s.id`,
+    )
+    .all(folderId);
+
+  for (const document of documents) pruneDocumentConnections(document.id);
 }
 
 /** Closes every collaboration socket belonging to an account. */
@@ -425,9 +445,11 @@ function handleUpgrade(request, socket, head) {
   if (user) {
     try {
       const row = getDb()
-        .prepare("SELECT id, created_by, visibility FROM documents WHERE id = ?")
+        .prepare(
+          "SELECT id, folder_id, created_by, visibility FROM documents WHERE id = ?",
+        )
         .get(documentId);
-      if (row && canAccessDocument(row, user)) document = row;
+      if (row && createAccessContext().canAccessDocument(row, user)) document = row;
     } catch (error) {
       console.error(`[collab] Document lookup failed: ${error.message}`);
     }

@@ -11,12 +11,14 @@ show exactly who is writing where.
 - **Workspace admin** — the first account becomes the administrator. Admins can turn self-signup
   on or off, create accounts, change passwords, promote or demote other admins, and disable or
   delete accounts.
-- **Shared workspace** — everyone sees the same folders; each document can be open to the whole
-  workspace or limited to specific people.
+- **Shared workspace** — everyone sees the folders and documents they have access to.
+- **Folder permissions** — folders can be restricted to specific people. Documents inherit their
+  folder’s permissions and can narrow them, but can never include people outside the folder.
 - **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
   nesting with cycle protection. Right-click the sidebar to create items in place.
-- **Document access** — choose “everyone” or “only people I choose” and pick the people while
-  creating a document, then adjust invitations from the access control in the top right.
+- **Document access** — choose “everyone with folder access” or “only people I choose” and pick the
+  people while creating a document, then adjust invitations from the access control in the top
+  right.
 - **Markdown download** — save the current document as a `.md` file from the top bar.
 - **Images** — drop or paste an image to upload it with the document, or insert a remote image
   URL. Uploaded images are cleaned up when their Markdown reference is removed.
@@ -138,8 +140,9 @@ document metadata.
 
 ## Notes
 
-- The workspace is shared, but documents default to workspace-wide access and can be restricted to
-  selected people. The owner and workspace administrators can manage access.
+- The workspace is shared through nested permissions: folders default to parent-folder access, and
+  documents default to inheriting their folder. Folder access is managed from the folder actions
+  menu; document access from the top-right access control. Owners and administrators retain access.
 - There are no default accounts. The first person to register becomes the workspace admin.
 - Admins can turn self-signup off from **Admin settings** and create accounts there instead.
 - Disabled accounts are signed out and can't sign back in until re-enabled. Deleting an account
