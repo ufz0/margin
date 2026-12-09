@@ -114,6 +114,11 @@ const SCHEMA = `
 
   CREATE INDEX IF NOT EXISTS idx_document_images_document ON document_images(document_id);
 
+  CREATE TABLE IF NOT EXISTS document_search (
+    document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    content TEXT NOT NULL DEFAULT ''
+  );
+
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -204,6 +209,17 @@ export function setSelfSignupEnabled(enabled, db = getDb()) {
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   ).run(enabled ? "true" : "false");
   return Boolean(enabled);
+}
+
+/**
+ * Adds or refreshes the text workspace search matches against. Documents written
+ * before the index existed are filled in lazily by the search route.
+ */
+export function indexDocumentText(documentId, content, db = getDb()) {
+  db.prepare(
+    `INSERT INTO document_search (document_id, content) VALUES (?, ?)
+     ON CONFLICT(document_id) DO UPDATE SET content = excluded.content`,
+  ).run(documentId, content);
 }
 
 export function toFolder(row) {

@@ -6,7 +6,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { createAccessContext } from "./access.js";
 import { authenticateUpgrade, getUserForSession } from "./auth.js";
-import { getDb } from "./db.js";
+import { getDb, indexDocumentText } from "./db.js";
 import { cleanupDocumentImages } from "./images.js";
 import {
   deleteDocumentStateFile,
@@ -224,11 +224,13 @@ function queueSave(room) {
     .catch(() => {})
     .then(async () => {
       await writeDocumentState(room.id, state);
-      await cleanupDocumentImages(room.id, room.doc.getText("content").toString()).catch(
-        (error) => {
-          console.error(`[collab] Could not clean up images for ${room.id}: ${error.message}`);
-        },
-      );
+      const text = room.doc.getText("content").toString();
+      // A document can be deleted while this save is queued, so the search
+      // index is only refreshed for documents that still exist.
+      if (!room.deleted) indexDocumentText(room.id, text);
+      await cleanupDocumentImages(room.id, text).catch((error) => {
+        console.error(`[collab] Could not clean up images for ${room.id}: ${error.message}`);
+      });
     })
     .catch((error) => {
       console.error(`[collab] Could not save ${room.id}: ${error.message}`);

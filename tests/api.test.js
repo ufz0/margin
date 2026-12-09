@@ -1160,6 +1160,84 @@ test("document access controls trees, reads, mutations, and live collaboration",
   assert.equal((await guestClient.request(`/api/documents/${document.id}`)).status, 200);
 });
 
+test("workspace search matches titles and text, respects access, and follows live edits", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "search-owner");
+  const { client: guestClient } = await registerUser(createClient(), "search-guest");
+
+  const shared = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: {
+        title: "Project budget",
+        content: "Quarterly forecast for the pipeline, reviewed in November.",
+      },
+    })
+  ).body.document;
+  const privateDoc = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: {
+        title: "Private notes",
+        visibility: "restricted",
+        content: "A pipeline note only the owner can read.",
+      },
+    })
+  ).body.document;
+
+  const search = (client, term) =>
+    client.request(`/api/search?q=${encodeURIComponent(term)}`);
+  const resultIds = (response) => response.body.results.map((item) => item.id);
+
+  const ownerHits = await search(ownerClient, "pipeline");
+  assert.equal(ownerHits.status, 200);
+  assert.deepEqual(new Set(resultIds(ownerHits)), new Set([shared.id, privateDoc.id]));
+  assert.ok(
+    ownerHits.body.results.every((item) => item.matchType === "content"),
+    "both documents matched through their text",
+  );
+  assert.match(ownerHits.body.results[0].snippet, /pipeline/i);
+
+  const guestHits = await search(guestClient, "pipeline");
+  assert.equal(guestHits.status, 200);
+  assert.deepEqual(resultIds(guestHits), [shared.id], "search only returns accessible documents");
+
+  const titleHit = await search(ownerClient, "budget");
+  assert.equal(titleHit.status, 200);
+  assert.deepEqual(resultIds(titleHit), [shared.id]);
+  assert.equal(titleHit.body.results[0].matchType, "title");
+
+  const everyTerm = await search(ownerClient, "budget pipeline");
+  assert.equal(everyTerm.status, 200);
+  assert.deepEqual(resultIds(everyTerm), [shared.id], "every term has to match");
+
+  assert.equal((await ownerClient.request("/api/search")).status, 400);
+  assert.equal((await search(ownerClient, "   ")).status, 400);
+  assert.equal((await search(ownerClient, "x".repeat(201))).status, 400);
+  assert.equal((await fetch(`${baseUrl}/api/search?q=pipeline`)).status, 401);
+
+  const collab = new CollabClient(shared.id, ownerClient.jar.header());
+  try {
+    await collab.connect();
+    const text = collab.doc.getText("content");
+    collab.doc.transact(() => {
+      text.insert(text.length, "Additions noted during editing.\n");
+    });
+    await waitFor(
+      async () => {
+        const hits = await search(ownerClient, "noted during editing");
+        return hits.status === 200 && resultIds(hits).includes(shared.id);
+      },
+      { label: "search index after a live edit" },
+    );
+  } finally {
+    await collab.close();
+  }
+
+  const deleted = await ownerClient.request(`/api/documents/${shared.id}`, { method: "DELETE" });
+  assert.equal(deleted.status, 204);
+  assert.deepEqual(resultIds(await search(ownerClient, "pipeline")), [privateDoc.id]);
+});
+
 test("creating a restricted document can invite existing people immediately", async () => {
   const { client: ownerClient } = await registerUser(createClient(), "invite-owner");
   const { client: guestClient, user: guest } = await registerUser(createClient(), "invite-guest");

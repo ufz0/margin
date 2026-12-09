@@ -454,6 +454,51 @@ test.describe("workspace tree", () => {
   });
 });
 
+test.describe("workspace search", () => {
+  test("searches the whole workspace, opens a result, and restores the tree", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_search_");
+    const title = uniqueName("Budget plan ");
+    // Documents left by earlier tests are workspace-visible, so the term has to
+    // be unique to this one for the result count to be meaningful.
+    const marker = uniqueName("marker");
+    await register(page, username);
+
+    await createDocument(page, title);
+    await typeEditorLines(page, [`Forecast for the ${marker} pipeline reviewed in November.`]);
+
+    const sidebar = page.locator(".sidebar");
+    const searchInput = sidebar.getByLabel("Search all documents");
+
+    // "/" focuses the search field from anywhere outside a text field.
+    await sidebar.getByRole("button", { name: "New document", exact: true }).first().focus();
+    await page.keyboard.press("/");
+    await expect(searchInput).toBeFocused();
+
+    await searchInput.fill(marker);
+    const result = sidebar.locator(".search-result").first();
+    await expect(result.getByText(title, { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(result.locator(".search-result-snippet")).toContainText(marker, {
+      timeout: 20_000,
+    });
+    await expect(result.getByText("Documents", { exact: true })).toBeVisible();
+    await expect(sidebar.getByRole("status")).toContainText("1 result");
+
+    await result.getByRole("button").click();
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+
+    await searchInput.fill(`${marker} and ${uniqueName("nothing")}`);
+    await expect(sidebar.getByText("Nothing matches", { exact: false })).toBeVisible();
+
+    await searchInput.fill("");
+    await expect(sidebar.getByRole("heading", { name: "Documents" })).toBeVisible();
+    await expect(sidebar.getByText(title, { exact: true })).toBeVisible();
+    await expect(sidebar.locator(".search-result")).toHaveCount(0);
+  });
+});
+
 test.describe("collaboration", () => {
   test("two accounts see each other's edits, names and cursors", async ({ browser }) => {
     test.setTimeout(150_000);

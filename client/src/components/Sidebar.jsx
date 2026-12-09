@@ -21,6 +21,7 @@ import {
   PanelLeft,
   Pencil,
   Plus,
+  Search,
   Settings,
   Shield,
   Sun,
@@ -29,10 +30,58 @@ import {
   X,
 } from "./Icons.jsx";
 import { isMarkdownFile } from "../lib/markdownImport";
+import { useSearch } from "../hooks/useSearch.js";
 import "./sidebar.css";
 
 const EXPANDED_STORAGE_KEY = "margin-sidebar-expanded";
 const MOBILE_QUERY = "(max-width: 900px)";
+
+/** Lowercased search terms in the order the server matched them. */
+function searchTerms(query) {
+  return String(query ?? "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/**
+ * Splits text at the search terms so matches can be emphasised. Used for both
+ * the result title and the snippet, which arrive as plain text from the API.
+ */
+function highlightSegments(text, terms) {
+  const source = String(text ?? "");
+  if (terms.length === 0) return [{ text: source, match: false }];
+
+  const lower = source.toLowerCase();
+  const segments = [];
+  let cursor = 0;
+
+  while (cursor < source.length) {
+    let matchIndex = -1;
+    let matchedTerm = "";
+    for (const term of terms) {
+      const index = lower.indexOf(term, cursor);
+      if (index !== -1 && (matchIndex === -1 || index < matchIndex)) {
+        matchIndex = index;
+        matchedTerm = term;
+      }
+    }
+    if (matchIndex === -1) break;
+
+    if (matchIndex > cursor) {
+      segments.push({ text: source.slice(cursor, matchIndex), match: false });
+    }
+    segments.push({
+      text: source.slice(matchIndex, matchIndex + matchedTerm.length),
+      match: true,
+    });
+    cursor = matchIndex + matchedTerm.length;
+  }
+
+  if (cursor < source.length) segments.push({ text: source.slice(cursor), match: false });
+  return segments;
+}
 
 function loadExpandedFolders() {
   if (typeof window === "undefined") return new Set();
@@ -103,10 +152,12 @@ export default function Sidebar({
   const [fileDropFolderId, setFileDropFolderId] = useState(null);
   const [importingFiles, setImportingFiles] = useState(false);
   const [importError, setImportError] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
 
   const autoExpandedRef = useRef(null);
   const dialogTriggerRef = useRef(null);
   const newDocumentRef = useRef(null);
+  const searchInputRef = useRef(null);
   const sidebarRef = useRef(null);
   const drawerReturnFocusRef = useRef(null);
 
@@ -120,10 +171,36 @@ export default function Sidebar({
   const isDark = theme === "dark";
   const themeLabel = isDark ? "Switch to light theme" : "Switch to dark theme";
   const documentCount = treeData.documentCount;
+
   const fileDropFolder = fileDropFolderId
     ? treeData.foldersById.get(String(fileDropFolderId))
     : null;
   const fileDropFolderName = fileDropFolder ? folderDisplayName(fileDropFolder) : null;
+
+  const terms = searchTerms(searchQuery);
+  const isSearching = terms.length > 0;
+  const search = useSearch({ query: searchQuery, tree });
+
+  const folderPathLabel = useCallback(
+    (folderId) => {
+      const ids = getAncestorFolderIds(folderId, treeData.parentById);
+      if (ids.length === 0) return "Documents";
+      return ids
+        .map((id) => folderDisplayName(treeData.foldersById.get(id)))
+        .reverse()
+        .join(" / ");
+    },
+    [treeData],
+  );
+
+  const renderHighlighted = (text) =>
+    highlightSegments(text, terms).map((segment, index) =>
+      segment.match ? (
+        <mark key={index}>{segment.text}</mark>
+      ) : (
+        <span key={index}>{segment.text}</span>
+      ),
+    );
 
   useEffect(() => {
     try {
@@ -189,6 +266,22 @@ export default function Sidebar({
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [open, onClose, dialog, rowMenu, contextMenu, accountMenuAnchor]);
+
+  // "/" opens the search field unless a text field or the editor already has focus.
+  useEffect(() => {
+    if (!open) return undefined;
+
+    const handleKeyDown = (event) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const active = document.activeElement;
+      if (active?.matches("input, textarea, select, [contenteditable]")) return;
+      event.preventDefault();
+      searchInputRef.current?.focus();
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [open]);
 
   // On phones the sidebar is a modal drawer: move focus into it, keep the page
   // behind it inert, and return focus to the trigger when it closes.
@@ -922,10 +1015,43 @@ export default function Sidebar({
           New document
         </button>
 
+        <form className="sidebar-search" role="search" onSubmit={(event) => event.preventDefault()}>
+          <Search size={15} className="sidebar-search-icon" aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            id="sidebar-search-input"
+            className="sidebar-search-input"
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || searchQuery.length === 0) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setSearchQuery("");
+            }}
+            placeholder="Search all documents"
+            aria-label="Search all documents"
+            autoComplete="off"
+            spellCheck="false"
+          />
+          {searchQuery.length > 0 ? (
+            <button
+              type="button"
+              className="icon-btn sm sidebar-search-clear"
+              onClick={() => setSearchQuery("")}
+              aria-label="Clear search"
+              title="Clear search"
+            >
+              <X size={13} />
+            </button>
+          ) : null}
+        </form>
+
         <div className="sidebar-main">
           <div className="sidebar-section-head">
             <h2 id="sidebar-documents-heading" className="sidebar-section-title">
-              Documents
+              {isSearching ? "Search results" : "Documents"}
             </h2>
             <div className="sidebar-section-actions">
               <button
@@ -997,26 +1123,80 @@ export default function Sidebar({
             onDragLeave={handleTreeDragLeave}
             onDrop={handleTreeDrop}
           >
-            <DocumentTree
-              treeData={treeData}
-              activeDocumentId={activeDocumentId}
-              currentUserId={user?.id}
-              expandedFolders={expandedFolders}
-              menuOpenKey={rowMenu?.key ?? null}
-              dropFolderId={draggingDocumentId ? dropFolderId : fileDropFolderId}
-              draggingDocumentId={draggingDocumentId}
-              onToggleFolder={toggleFolder}
-              onOpenDocument={onOpenDocument}
-              onOpenRowMenu={handleOpenRowMenu}
-              onDocumentDragStart={handleDocumentDragStart}
-              onDocumentDragEnd={clearDocumentDrag}
-              onRequestCreateDocument={(event) =>
-                openDialog(
-                  { type: "create-document", folderId: null, folderName: null },
-                  event?.currentTarget,
-                )
-              }
-            />
+            {isSearching ? (
+              <div className="sidebar-search-results">
+                <p className="sidebar-search-status" role="status">
+                  {search.loading
+                    ? "Searching…"
+                    : `${search.results.length} ${search.results.length === 1 ? "result" : "results"}`}
+                </p>
+
+                {search.error ? (
+                  <div className="sidebar-search-error" role="alert">
+                    <AlertCircle size={13} aria-hidden="true" />
+                    <span className="sidebar-search-message">{search.error}</span>
+                  </div>
+                ) : null}
+
+                {!search.loading && !search.error && search.results.length === 0 ? (
+                  <p className="sidebar-search-empty">
+                    Nothing matches “{searchQuery.trim()}”.
+                  </p>
+                ) : null}
+
+                {!search.loading && !search.error && search.results.length > 0 ? (
+                  <ul className="search-results">
+                    {search.results.map((result) => (
+                      <li
+                        key={result.id}
+                        className={`search-result${
+                          result.id === activeDocumentId ? " is-active" : ""
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          className="search-result-main"
+                          onClick={() => onOpenDocument(result.id)}
+                        >
+                          <span className="search-result-title">
+                            {renderHighlighted(result.title || "Untitled document")}
+                          </span>
+                          <span className="search-result-path">
+                            {folderPathLabel(result.folderId)}
+                          </span>
+                          {result.snippet ? (
+                            <span className="search-result-snippet">
+                              {renderHighlighted(result.snippet)}
+                            </span>
+                          ) : null}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : (
+              <DocumentTree
+                treeData={treeData}
+                activeDocumentId={activeDocumentId}
+                currentUserId={user?.id}
+                expandedFolders={expandedFolders}
+                menuOpenKey={rowMenu?.key ?? null}
+                dropFolderId={draggingDocumentId ? dropFolderId : fileDropFolderId}
+                draggingDocumentId={draggingDocumentId}
+                onToggleFolder={toggleFolder}
+                onOpenDocument={onOpenDocument}
+                onOpenRowMenu={handleOpenRowMenu}
+                onDocumentDragStart={handleDocumentDragStart}
+                onDocumentDragEnd={clearDocumentDrag}
+                onRequestCreateDocument={(event) =>
+                  openDialog(
+                    { type: "create-document", folderId: null, folderName: null },
+                    event?.currentTarget,
+                  )
+                }
+              />
+            )}
           </nav>
         </div>
 

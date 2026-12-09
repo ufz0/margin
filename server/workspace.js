@@ -13,7 +13,7 @@ import {
   pruneFolderConnections,
   readLiveDocumentText,
 } from "./collab.js";
-import { getDb, toDocument, toFolder, toUser } from "./db.js";
+import { getDb, indexDocumentText, toDocument, toFolder, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
 import { notifyWorkspaceChanged } from "./events.js";
 import { requireAuth } from "./auth.js";
@@ -28,6 +28,9 @@ import { writeTextDocumentState, readDocumentText } from "./ydoc.js";
 const MAX_NAME_LENGTH = 80;
 const MAX_CONTENT_LENGTH = 1_000_000;
 const MAX_FOLDER_DEPTH = 64;
+const MAX_SEARCH_QUERY_LENGTH = 200;
+const MAX_SEARCH_RESULTS = 50;
+const SEARCH_SNIPPET_RADIUS = 60;
 // public_share must be selected here: the share routes build their response from
 // this row, and without it a publicly shared document reported "link is off".
 const DOCUMENT_COLUMNS =
@@ -84,6 +87,42 @@ function accessibleFolderRow(folderId, user, context = createAccessContext(user)
   const row = folderRow(folderId);
   if (!row) return null;
   return context.canAccessFolder(folderId, user) ? row : null;
+}
+
+/**
+ * A document matches when every term appears in its title or its text. The
+ * snippet is centred on the earliest term found in the text so the client can
+ * show where the hit came from.
+ */
+function matchDocument(title, content, terms) {
+  const titleLower = String(title ?? "").toLowerCase();
+  const textLower = String(content ?? "").toLowerCase();
+  for (const term of terms) {
+    if (!titleLower.includes(term) && !textLower.includes(term)) return null;
+  }
+
+  if (terms.every((term) => titleLower.includes(term))) {
+    return { matchType: "title", snippet: "" };
+  }
+
+  let position = -1;
+  let matchedTerm = "";
+  for (const term of terms) {
+    const index = textLower.indexOf(term);
+    if (index !== -1 && (position === -1 || index < position)) {
+      position = index;
+      matchedTerm = term;
+    }
+  }
+
+  return { matchType: "content", snippet: buildSnippet(content, position, matchedTerm) };
+}
+
+function buildSnippet(content, position, term) {
+  if (position < 0) return "";
+  const start = Math.max(0, position - SEARCH_SNIPPET_RADIUS);
+  const end = Math.min(content.length, position + term.length + SEARCH_SNIPPET_RADIUS);
+  return content.slice(start, end).replace(/\s+/g, " ").trim();
 }
 
 function readDocumentVisibility(value, fallback = "inherit") {
@@ -448,6 +487,59 @@ workspaceRouter.get("/tree", requireAuth, (req, res) => {
     });
 
   res.json({ folders, documents });
+});
+
+// Workspace-wide search over titles and the indexed text, filtered through the
+// same access rules as the tree.
+workspaceRouter.get("/search", requireAuth, async (req, res) => {
+  const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
+  if (!query) throw new HttpError(400, "Enter a search term.");
+  if (query.length > MAX_SEARCH_QUERY_LENGTH) {
+    throw new HttpError(
+      400,
+      `Search must be at most ${MAX_SEARCH_QUERY_LENGTH} characters.`,
+    );
+  }
+
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const context = createAccessContext(req.user);
+  const rows = getDb()
+    .prepare(
+      `SELECT ${DOCUMENT_COLUMNS}, COALESCE(s.content, '') AS indexed_text
+       FROM documents d
+       LEFT JOIN document_search s ON s.document_id = d.id
+       ORDER BY d.updated_at DESC, d.created_at DESC`,
+    )
+    .all();
+
+  const results = [];
+  for (const row of rows) {
+    if (!context.canAccessDocument(row, req.user)) continue;
+
+    let indexedText = row.indexed_text;
+    if (!indexedText) {
+      // Documents written before the search index existed are indexed on read.
+      indexedText = await readDocumentText(row.id);
+      if (indexedText) indexDocumentText(row.id, indexedText);
+    }
+
+    const match = matchDocument(row.title, indexedText, terms);
+    if (!match) continue;
+
+    const document = toDocument(row);
+    document.matchType = match.matchType;
+    document.snippet = match.snippet;
+    results.push(document);
+    if (results.length >= MAX_SEARCH_RESULTS) break;
+  }
+
+  // Title matches first, then the tree's most-recent-first order within a group.
+  results.sort((a, b) => {
+    if (a.matchType !== b.matchType) return a.matchType === "title" ? -1 : 1;
+    return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+  });
+
+  res.json({ query, results });
 });
 
 // Public shares are read-only and only exist while the owner keeps the flag on.
@@ -833,6 +925,8 @@ workspaceRouter.post("/documents", requireAuth, async (req, res) => {
     db.prepare("DELETE FROM documents WHERE id = ?").run(document.id);
     throw error;
   }
+
+  indexDocumentText(document.id, content);
 
   notifyWorkspaceChanged(
     { reason: "document-created", documentId: document.id },

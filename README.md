@@ -16,6 +16,9 @@ show exactly who is writing where.
   folder’s permissions and can narrow them, but can never include people outside the folder.
 - **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
   nesting with cycle protection. Right-click the sidebar to create items in place.
+- **Workspace search** — the search bar at the top of the sidebar matches titles and text in every
+  document you can access, shows where each match is, and opens the document when clicked. Press
+  `/` to jump to the field and Escape to clear it.
 - **Document access** — choose “everyone with folder access” or “only people I choose” and pick the
   people while creating a document, then adjust invitations from the access control in the top
   right.
@@ -151,8 +154,8 @@ spoof their forwarded address.
 ## Tests
 
 ```bash
-npm run test:api   # API + auth + persistence tests (node:test)
-npm run test:e2e   # Playwright: two-user editing, rendered markdown, folders, layout
+npm run test:api   # API + auth + persistence + search tests (node:test)
+npm run test:e2e   # Playwright: two-user editing, rendered markdown, folders, search, layout
 ```
 
 The end-to-end suite starts the dev servers itself. Install Chromium once with
@@ -164,9 +167,9 @@ The end-to-end suite starts the dev servers itself. Install Chromium once with
 server/            Express 5 API, SQLite, Yjs WebSocket server, admin API
 client/src/
   pages/           Sign in / register
-  components/      Sidebar tree, dialogs, empty state, icons
+  components/      Sidebar tree, search results, dialogs, empty state, icons
   editor/          CodeMirror + Yjs binding, inline markdown renderer, presence
-  hooks/           Workspace tree loading and mutations
+  hooks/           Workspace tree loading, mutations, workspace search
   styles/          Design tokens and shared primitives
 tests/             API and Playwright tests
 ```
@@ -176,6 +179,10 @@ Collaboration uses the standard `y-websocket` v3 protocol. The shared text is a 
 remote carets. Each document's encoded CRDT state is stored at `DATA_DIR/docs/<id>.bin`, debounced
 on edits and flushed when the last editor disconnects. SQLite holds users, sessions, folders, and
 document metadata.
+
+Workspace search matches against a `document_search` table that is refreshed when a document is
+created and on each debounced save, so a query does not decode every `.bin` file. Documents written
+before that table existed are indexed on the first search that reads them.
 
 ## Notes
 
