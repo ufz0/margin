@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Router } from "express";
 import { COOKIE_SECURE } from "./config.js";
-import { getDb, getSelfSignupEnabled, toUser } from "./db.js";
+import { getDb, getSelfSignupEnabled, hashSessionToken, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 import { createFailureLimiter } from "./rateLimit.js";
@@ -52,11 +52,15 @@ const USER_COLORS = [
   "#3f7f8c",
 ];
 
-function cookieOptions(secure = COOKIE_SECURE) {
+// COOKIE_SECURE=true must always win. The per-request `secure` hint only ever
+// adds the flag (e.g. when TLS is terminated by a trusted proxy that reports
+// X-Forwarded-Proto); it can never switch it off, because behind a plain-HTTP
+// hop such as the bundled nginx that header reads "http" even for HTTPS clients.
+function cookieOptions(secure = false) {
   return {
     httpOnly: true,
     sameSite: "lax",
-    secure,
+    secure: COOKIE_SECURE || Boolean(secure),
     path: "/",
   };
 }
@@ -98,11 +102,11 @@ export function getUserForSession(token) {
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`,
     )
-    .get(token);
+    .get(hashSessionToken(token));
 
   if (!row) return null;
   if (row.expires_at <= Date.now()) {
-    getDb().prepare("DELETE FROM sessions WHERE token = ?").run(token);
+    getDb().prepare("DELETE FROM sessions WHERE token = ?").run(hashSessionToken(token));
     return null;
   }
   if (row.is_disabled) {
@@ -119,23 +123,24 @@ export function createSession(userId) {
     .prepare(
       "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
     )
-    .run(token, userId, now, now + SESSION_TTL_MS);
+    .run(hashSessionToken(token), userId, now, now + SESSION_TTL_MS);
+  // Only the digest is persisted; the raw token exists solely in the cookie.
   return token;
 }
 
 export function deleteSession(token) {
   if (!token) return;
-  getDb().prepare("DELETE FROM sessions WHERE token = ?").run(token);
+  getDb().prepare("DELETE FROM sessions WHERE token = ?").run(hashSessionToken(token));
 }
 
-function setSessionCookie(res, token, secure = COOKIE_SECURE) {
+function setSessionCookie(res, token, secure = false) {
   res.cookie(SESSION_COOKIE, token, {
     ...cookieOptions(secure),
     maxAge: SESSION_TTL_MS,
   });
 }
 
-function clearSessionCookie(res, secure = COOKIE_SECURE) {
+function clearSessionCookie(res, secure = false) {
   res.clearCookie(SESSION_COOKIE, cookieOptions(secure));
 }
 
@@ -348,11 +353,13 @@ authRouter.post("/logout", requireAuth, async (req, res) => {
   deleteSession(req.sessionToken);
   clearSessionCookie(res, req.secure);
   try {
-    // Imported lazily to avoid a module cycle between auth and collaboration.
+    // Imported lazily to avoid module cycles between auth, collaboration and events.
     const { closeSessionConnections } = await import("./collab.js");
     closeSessionConnections(req.sessionToken, "Signed out");
+    const { closeEventStreams } = await import("./events.js");
+    closeEventStreams({ token: req.sessionToken });
   } catch (error) {
-    console.error(`[auth] Could not close collaboration sockets: ${error.message}`);
+    console.error(`[auth] Could not close live connections: ${error.message}`);
   }
   res.status(204).end();
 });

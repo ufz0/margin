@@ -28,8 +28,10 @@ import { writeTextDocumentState, readDocumentText } from "./ydoc.js";
 const MAX_NAME_LENGTH = 80;
 const MAX_CONTENT_LENGTH = 1_000_000;
 const MAX_FOLDER_DEPTH = 64;
+// public_share must be selected here: the share routes build their response from
+// this row, and without it a publicly shared document reported "link is off".
 const DOCUMENT_COLUMNS =
-  "d.id, d.title, d.folder_id, d.created_by, d.created_at, d.updated_at, d.visibility";
+  "d.id, d.title, d.folder_id, d.created_by, d.created_at, d.updated_at, d.visibility, d.public_share";
 const FOLDER_COLUMNS =
   "f.id, f.name, f.parent_id, f.created_by, f.visibility, f.created_at";
 
@@ -66,6 +68,16 @@ function accessibleDocumentRow(documentId, user, context = createAccessContext(u
   const row = documentRow(documentId);
   if (!row) return null;
   return context.canAccessDocument(row, user) ? row : null;
+}
+
+// Owners must always be able to see and revoke their own public link, even if
+// folder permissions changed afterwards and the document no longer shows up for
+// them. Everyone else needs ordinary access (and then fails the owner check).
+function shareableDocumentRow(documentId, user) {
+  const row = documentRow(documentId);
+  if (!row) return null;
+  if (row.created_by === user.id) return row;
+  return createAccessContext(user).canAccessDocument(row, user) ? row : null;
 }
 
 function accessibleFolderRow(folderId, user, context = createAccessContext(user)) {
@@ -836,7 +848,7 @@ workspaceRouter.get("/documents/:id", requireAuth, (req, res) => {
 });
 
 workspaceRouter.get("/documents/:id/share", requireAuth, (req, res) => {
-  const row = accessibleDocumentRow(req.params.id, req.user);
+  const row = shareableDocumentRow(req.params.id, req.user);
   if (!row) throw new HttpError(404, "Document not found.");
   if (row.created_by !== req.user.id) {
     throw new HttpError(403, "Only the owner can share this document.");
@@ -845,7 +857,7 @@ workspaceRouter.get("/documents/:id/share", requireAuth, (req, res) => {
 });
 
 workspaceRouter.patch("/documents/:id/share", requireAuth, (req, res) => {
-  const row = accessibleDocumentRow(req.params.id, req.user);
+  const row = shareableDocumentRow(req.params.id, req.user);
   if (!row) throw new HttpError(404, "Document not found.");
   if (row.created_by !== req.user.id) {
     throw new HttpError(403, "Only the owner can share this document.");

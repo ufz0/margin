@@ -1,7 +1,43 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DB_PATH, ensureDataDirs } from "./config.js";
 
 let db = null;
+
+/**
+ * Session tokens are bearer credentials, so only their SHA-256 digest is kept
+ * at rest. A leaked database or backup then cannot be replayed as a login.
+ * Tokens carry 256 bits of entropy, which makes a fast hash sufficient.
+ */
+export function hashSessionToken(token) {
+  return createHash("sha256").update(String(token)).digest("hex");
+}
+
+const SESSION_HASH_LENGTH = 64;
+
+function hashLegacySessionTokens(database) {
+  // Earlier versions stored the raw 43-character token. Hash those in place so
+  // existing sign-ins keep working; digests are 64 hex characters, so this is
+  // safe to run on every boot.
+  const legacy = database
+    .prepare("SELECT token FROM sessions WHERE length(token) <> ?")
+    .all(SESSION_HASH_LENGTH);
+  if (legacy.length === 0) return;
+
+  const update = database.prepare("UPDATE sessions SET token = ? WHERE token = ?");
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    for (const { token } of legacy) update.run(hashSessionToken(token), token);
+    database.exec("COMMIT");
+  } catch (error) {
+    try {
+      database.exec("ROLLBACK");
+    } catch {
+      // The transaction may already be rolled back by SQLite.
+    }
+    throw error;
+  }
+}
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS users (
@@ -132,6 +168,7 @@ export function getDb() {
 
   // Expired sessions are worthless and cheap to clear at boot.
   db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
+  hashLegacySessionTokens(db);
   return db;
 }
 

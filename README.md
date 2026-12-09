@@ -117,7 +117,7 @@ Copy `.env.example` to `.env` if you want to change the defaults. The server rea
 | `PORT`          | `3005`  | API/WebSocket port                                  |
 | `HOST`          | `0.0.0.0` | Bind address                                      |
 | `DATA_DIR`      | `.data` | SQLite database and Yjs document state              |
-| `COOKIE_SECURE` | `false` | Set the `Secure` cookie flag when serving over HTTPS |
+| `COOKIE_SECURE` | `false` | Always set the `Secure` cookie flag (use over HTTPS)  |
 | `TRUST_PROXY`   | `false` | Trust `X-Forwarded-*` headers from a reverse proxy   |
 
 Set `TRUST_PROXY=true` when running behind the included nginx proxy (Docker Compose does this
@@ -127,11 +127,16 @@ spoof their forwarded address.
 ## Security
 
 - Session cookies are `HttpOnly` and `SameSite=Lax`; passwords are hashed with scrypt and a
-  per-user salt. Set `COOKIE_SECURE=true` behind HTTPS.
+  per-user salt. Set `COOKIE_SECURE=true` behind HTTPS: it forces the `Secure` flag even when a
+  proxy in front of the app reports plain HTTP (as the bundled nginx does when TLS ends upstream).
+- Only a SHA-256 digest of each session token is stored, so a leaked database or backup cannot be
+  replayed as a login. Sessions created by older versions are upgraded in place on first boot.
 - Login and registration are rate limited, and unknown usernames are checked against a dummy hash
   so response timing does not confirm whether an account exists.
 - Websocket upgrades are restricted to the same origin, and live collaboration sockets close
-  immediately on logout or admin demotion and within 30 seconds of session expiry.
+  immediately on logout or admin demotion and within 30 seconds of session expiry. The live
+  workspace event stream is tied to its session the same way: it closes on logout, password
+  reset, or account removal, and re-validates the session on every heartbeat.
 - Presence identity is rewritten server-side from the authenticated session, so collaborators
   cannot impersonate another account or inject CSS through presence colors.
 - Production responses include a Content Security Policy, frame denial, referrer and permissions
@@ -140,6 +145,8 @@ spoof their forwarded address.
   state have size limits to keep a single account from exhausting server storage.
 - A folder owner cannot move or re-share a folder that contains documents owned by someone else;
   only an administrator can change its effective access.
+- Public links are owner-controlled: the owner can always see and revoke theirs, even after losing
+  access to the document, and deleting an account makes its transferred documents private again.
 
 ## Tests
 
