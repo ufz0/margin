@@ -9,8 +9,11 @@ import AccessDialog from "./AccessDialog.jsx";
 import SidebarDialogs from "./SidebarDialogs.jsx";
 import SidebarMenu from "./SidebarMenu.jsx";
 import {
+  AlertCircle,
   FilePlus,
+  FileText,
   FolderPlus,
+  Loader,
   LogOut,
   LogoMark,
   Moon,
@@ -25,6 +28,7 @@ import {
   Users,
   X,
 } from "./Icons.jsx";
+import { isMarkdownFile } from "../lib/markdownImport";
 import "./sidebar.css";
 
 const EXPANDED_STORAGE_KEY = "margin-sidebar-expanded";
@@ -59,6 +63,11 @@ function focusSoon(element) {
   }
 }
 
+function hasDraggedFiles(event) {
+  const types = event.dataTransfer?.types;
+  return types ? Array.from(types).includes("Files") : false;
+}
+
 export default function Sidebar({
   open,
   user,
@@ -66,6 +75,7 @@ export default function Sidebar({
   activeDocumentId,
   onOpenDocument,
   onCreateDocument,
+  onImportFiles,
   onCreateFolder,
   onRenameDocument,
   onDeleteDocument,
@@ -89,6 +99,10 @@ export default function Sidebar({
   const [accountMenuAnchor, setAccountMenuAnchor] = useState(null);
   const [draggingDocumentId, setDraggingDocumentId] = useState(null);
   const [dropFolderId, setDropFolderId] = useState(null);
+  const [fileDragActive, setFileDragActive] = useState(false);
+  const [fileDropFolderId, setFileDropFolderId] = useState(null);
+  const [importingFiles, setImportingFiles] = useState(false);
+  const [importError, setImportError] = useState(null);
 
   const autoExpandedRef = useRef(null);
   const dialogTriggerRef = useRef(null);
@@ -106,6 +120,10 @@ export default function Sidebar({
   const isDark = theme === "dark";
   const themeLabel = isDark ? "Switch to light theme" : "Switch to dark theme";
   const documentCount = treeData.documentCount;
+  const fileDropFolder = fileDropFolderId
+    ? treeData.foldersById.get(String(fileDropFolderId))
+    : null;
+  const fileDropFolderName = fileDropFolder ? folderDisplayName(fileDropFolder) : null;
 
   useEffect(() => {
     try {
@@ -406,6 +424,94 @@ export default function Sidebar({
       tree?.documents,
       clearDocumentDrag,
       handleMoveDocument,
+    ],
+  );
+
+  // Files dragged from the desktop are imported instead of moved. The whole
+  // sidebar is a drop target; dropping on a folder imports into that folder.
+  const handleFileDragOver = useCallback(
+    (event) => {
+      if (draggingDocumentId || !hasDraggedFiles(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      setFileDragActive(true);
+      setFileDropFolderId(dropTargetFolderId(event));
+      setImportError(null);
+    },
+    [draggingDocumentId, dropTargetFolderId],
+  );
+
+  const handleFileDragLeave = useCallback(
+    (event) => {
+      if (!fileDragActive) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const { clientX, clientY } = event;
+      const inside =
+        clientX > rect.left &&
+        clientX < rect.right &&
+        clientY > rect.top &&
+        clientY < rect.bottom;
+      if (inside) return;
+      setFileDragActive(false);
+      setFileDropFolderId(null);
+    },
+    [fileDragActive],
+  );
+
+  const handleFileDrop = useCallback(
+    (event) => {
+      if (draggingDocumentId) return;
+      const files = event.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      const targetFolderId = dropTargetFolderId(event);
+      const markdownFiles = Array.from(files).filter(isMarkdownFile);
+      setFileDragActive(false);
+      setFileDropFolderId(null);
+      setImportError(null);
+
+      if (markdownFiles.length === 0) {
+        setImportError("Only Markdown (.md) files can be imported.");
+        return;
+      }
+      if (importingFiles) {
+        setImportError("Wait for the current import to finish.");
+        return;
+      }
+      if (typeof onImportFiles !== "function") return;
+
+      setImportingFiles(true);
+      void onImportFiles(markdownFiles, targetFolderId)
+        .then((result) => {
+          if (targetFolderId != null) {
+            expandFolders(
+              getAncestorFolderIds(targetFolderId, treeData.parentById),
+            );
+          }
+          const failures = result?.failures ?? [];
+          if (failures.length > 0) {
+            const first = failures[0];
+            setImportError(
+              failures.length === 1
+                ? `${first.name}: ${first.message}`
+                : `${failures.length} files couldn't be imported. ${first.name}: ${first.message}`,
+            );
+          }
+        })
+        .catch((error) =>
+          setImportError(error?.message || "Couldn't import that file."),
+        )
+        .finally(() => setImportingFiles(false));
+    },
+    [
+      draggingDocumentId,
+      importingFiles,
+      dropTargetFolderId,
+      onImportFiles,
+      expandFolders,
+      treeData.parentById,
     ],
   );
 
@@ -754,10 +860,25 @@ export default function Sidebar({
         ref={sidebarRef}
         className="sidebar"
         data-open={open ? "true" : "false"}
+        data-file-drop={fileDragActive ? "true" : "false"}
         inert={!open}
         aria-label="Workspace"
         onContextMenu={handleContextMenu}
+        onDragOver={handleFileDragOver}
+        onDragLeave={handleFileDragLeave}
+        onDrop={handleFileDrop}
       >
+        {fileDragActive ? (
+          <div className="sidebar-import-overlay" aria-hidden="true">
+            <div className="sidebar-import-card">
+              <FileText size={24} />
+              <span className="sidebar-import-title">Drop to import Markdown</span>
+              <span className="sidebar-import-target">
+                {fileDropFolderName ? `into ${fileDropFolderName}` : "into Documents"}
+              </span>
+            </div>
+          </div>
+        ) : null}
         <header className="sidebar-header">
           <div className="sidebar-brand">
             <LogoMark size={30} />
@@ -838,9 +959,38 @@ export default function Sidebar({
             </div>
           </div>
 
+          {importingFiles || importError ? (
+            <div className="sidebar-import-state">
+              {importingFiles ? (
+                <div className="sidebar-import-status" role="status">
+                  <Loader size={13} className="sidebar-spin" aria-hidden="true" />
+                  Importing Markdown…
+                </div>
+              ) : null}
+              {importError ? (
+                <div className="sidebar-import-error" role="alert">
+                  <AlertCircle size={13} aria-hidden="true" />
+                  <span className="sidebar-import-message">{importError}</span>
+                  <button
+                    type="button"
+                    className="icon-btn sm sidebar-import-dismiss"
+                    onClick={() => setImportError(null)}
+                    aria-label="Dismiss import message"
+                    title="Dismiss"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           <nav
             className={`sidebar-nav${
-              draggingDocumentId && dropFolderId === "root" ? " is-root-drop-target" : ""
+              (draggingDocumentId && dropFolderId === "root") ||
+              (fileDragActive && fileDropFolderId == null)
+                ? " is-root-drop-target"
+                : ""
             }`}
             aria-labelledby="sidebar-documents-heading"
             onDragOver={handleTreeDragOver}
@@ -853,7 +1003,7 @@ export default function Sidebar({
               currentUserId={user?.id}
               expandedFolders={expandedFolders}
               menuOpenKey={rowMenu?.key ?? null}
-              dropFolderId={dropFolderId}
+              dropFolderId={draggingDocumentId ? dropFolderId : fileDropFolderId}
               draggingDocumentId={draggingDocumentId}
               onToggleFolder={toggleFolder}
               onOpenDocument={onOpenDocument}

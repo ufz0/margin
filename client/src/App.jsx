@@ -133,6 +133,18 @@ export default function App() {
     [workspace, openDocument],
   );
 
+  const handleImportFiles = useCallback(
+    async (files, folderId = null) => {
+      const result = await workspace.importDocuments(files, folderId);
+      if (result.documents.length > 0) {
+        setAdminOpen(false);
+        openDocument(result.documents[0].id);
+      }
+      return result;
+    },
+    [workspace, openDocument],
+  );
+
   const openDocumentFromSidebar = useCallback(
     (id) => {
       setAdminOpen(false);
@@ -210,6 +222,7 @@ export default function App() {
         onOpenDocument={openDocumentFromSidebar}
         onOpenAdmin={openAdminSettings}
         onCreateDocument={handleCreateDocument}
+        onImportFiles={handleImportFiles}
         onCreateFolder={workspace.createFolder}
         onRenameDocument={workspace.renameDocument}
         onDeleteDocument={handleDeleteDocument}

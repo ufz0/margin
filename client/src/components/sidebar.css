@@ -324,8 +324,101 @@
   opacity: 1;
 }
 
-/* ---------- Empty state ---------- */
+/* ---------- Markdown import ---------- */
 
+.sidebar[data-file-drop="true"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.sidebar-import-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  border: 1.5px dashed var(--accent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-subtle) 82%, transparent);
+  pointer-events: none;
+  text-align: center;
+}
+
+.sidebar-import-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 210px;
+  color: var(--accent-fill);
+}
+
+.sidebar-import-title {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.sidebar-import-target {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.sidebar-import-state {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 12px 6px;
+}
+
+.sidebar-import-status,
+.sidebar-import-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.sidebar-import-status {
+  align-items: center;
+  color: var(--text-muted);
+}
+
+.sidebar-import-status svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.sidebar-import-error {
+  color: var(--danger);
+}
+
+.sidebar-import-error > svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.sidebar-import-message {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sidebar-import-dismiss {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: -2px 0 0;
+  color: var(--text-muted);
+}
+
+/* ---------- Empty state ---------- */
 .sidebar-empty {
   display: flex;
   flex-direction: column;

@@ -14,7 +14,7 @@ import { workspaceRouter } from "./workspace.js";
 
 const app = express();
 app.disable("x-powered-by");
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
 app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");

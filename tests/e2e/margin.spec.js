@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test, expect } from "@playwright/test";
@@ -67,6 +67,26 @@ async function dragFileOntoEditor(page, filePath) {
   if (!box) throw new Error("Editor is not visible");
   const x = Math.round(box.x + 48);
   const y = Math.round(box.y + 280);
+  const data = { items: [], files: [filePath], dragOperationsMask: 1 };
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send("Input.dispatchDragEvent", { type: "dragEnter", x, y, data });
+    await session.send("Input.dispatchDragEvent", { type: "dragOver", x, y, data });
+    await session.send("Input.dispatchDragEvent", { type: "drop", x, y, data });
+  } finally {
+    await session.detach();
+  }
+}
+
+/**
+ * Uses the real Chromium drag pipeline (not a synthetic DOM event) and drops a
+ * file onto any visible element, such as the sidebar or a folder row.
+ */
+async function dragFileOnto(page, filePath, target) {
+  const box = await target.boundingBox();
+  if (!box) throw new Error("Drop target is not visible");
+  const x = Math.round(box.x + box.width / 2);
+  const y = Math.round(box.y + box.height / 2);
   const data = { items: [], files: [filePath], dragOperationsMask: 1 };
   const session = await page.context().newCDPSession(page);
   try {
@@ -219,6 +239,64 @@ test.describe("workspace tree", () => {
         { timeout: 10_000 },
       )
       .toBe(null);
+  });
+
+  test("imports Markdown files dropped on the sidebar", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_import_");
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), "margin-import-"));
+    const firstPath = path.join(tempDir, "Meeting notes.md");
+    const secondPath = path.join(tempDir, "Second notes.md");
+    const rejectedPath = path.join(tempDir, "Not markdown.txt");
+    await writeFile(firstPath, "# Meeting notes\n\n- Ship the import feature\n- Tell the team\n");
+    await writeFile(secondPath, "Second imported document.\n");
+    await writeFile(rejectedPath, "plain text\n");
+
+    try {
+      await register(page, username);
+
+      // Drop on the sidebar chrome: the file becomes a root document.
+      await dragFileOnto(page, firstPath, page.locator(".sidebar-header"));
+      await expect(page.locator(".doc-title")).toHaveValue("Meeting notes");
+      await waitForEditorText(page, "Ship the import feature");
+
+      const imported = await page.evaluate(async () => {
+        const tree = await fetch("/api/tree").then((response) => response.json());
+        return tree.documents.find((document) => document.title === "Meeting notes") ?? null;
+      });
+      expect(imported).not.toBeNull();
+      expect(imported.folderId).toBeNull();
+
+      // Dropping another file on a folder row files it inside that folder.
+      const folder = uniqueName("Import folder ");
+      await createFolder(page, folder);
+      const folderRow = page
+        .locator(".tree-row.tree-folder")
+        .filter({ hasText: folder })
+        .first();
+      const folderId = await folderRow.getAttribute("data-create-folder-id");
+      await dragFileOnto(page, secondPath, folderRow);
+      await expect(page.locator(".doc-title")).toHaveValue("Second notes");
+      await expect
+        .poll(
+          async () =>
+            page.evaluate(async () => {
+              const tree = await fetch("/api/tree").then((response) => response.json());
+              return tree.documents.find((document) => document.title === "Second notes")
+                ?.folderId ?? null;
+            }),
+          { timeout: 10_000 },
+        )
+        .toBe(folderId);
+
+      // Unsupported files are rejected with a visible message.
+      await dragFileOnto(page, rejectedPath, page.locator(".sidebar-header"));
+      await expect(
+        page.locator(".sidebar-import-error").filter({ hasText: "Only Markdown" }),
+      ).toBeVisible();
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   test("creates, renames, moves and deletes folders and documents", async ({ page }) => {

@@ -25,6 +25,7 @@ import {
 import { writeTextDocumentState } from "./ydoc.js";
 
 const MAX_NAME_LENGTH = 80;
+const MAX_CONTENT_LENGTH = 1_000_000;
 const DOCUMENT_COLUMNS =
   "d.id, d.title, d.folder_id, d.created_by, d.created_at, d.updated_at, d.visibility";
 const FOLDER_COLUMNS =
@@ -217,25 +218,44 @@ function wouldCreateCycle(folderId, parentId) {
   return Boolean(hit);
 }
 
-function newDocumentTitle(value) {
-  if (value === undefined || value === null) {
-    return { title: "Untitled document", content: "" };
-  }
-  if (typeof value !== "string") {
-    throw new HttpError(400, "Document title must be text.");
+function newDocumentDraft(body) {
+  const value = body?.title;
+  let title = "Untitled document";
+  let content = "";
+
+  if (value !== undefined && value !== null) {
+    if (typeof value !== "string") {
+      throw new HttpError(400, "Document title must be text.");
+    }
+
+    const trimmed = value.trim();
+    if (trimmed.length > MAX_NAME_LENGTH) {
+      throw new HttpError(
+        400,
+        `Document title must be 1–${MAX_NAME_LENGTH} characters.`,
+      );
+    }
+    if (trimmed.length > 0) {
+      title = trimmed;
+      content = `# ${trimmed}\n\n`;
+    }
   }
 
-  const title = value.trim();
-  if (title.length > MAX_NAME_LENGTH) {
-    throw new HttpError(
-      400,
-      `Document title must be 1–${MAX_NAME_LENGTH} characters.`,
-    );
+  // Imported Markdown arrives verbatim; freshly created documents start with a heading.
+  if (body && Object.hasOwn(body, "content")) {
+    if (typeof body.content !== "string") {
+      throw new HttpError(400, "Document content must be text.");
+    }
+    if (body.content.length > MAX_CONTENT_LENGTH) {
+      throw new HttpError(
+        400,
+        `Document content must be at most ${MAX_CONTENT_LENGTH.toLocaleString("en-US")} characters.`,
+      );
+    }
+    content = body.content;
   }
-  if (title.length === 0) {
-    return { title: "Untitled document", content: "" };
-  }
-  return { title, content: `# ${title}\n\n` };
+
+  return { title, content };
 }
 
 async function cleanupDocumentStates(documentIds) {
@@ -511,7 +531,7 @@ workspaceRouter.patch("/folders/:id/access", requireAuth, (req, res) => {
 });
 
 workspaceRouter.post("/documents", requireAuth, async (req, res) => {
-  const { title, content } = newDocumentTitle(req.body?.title);
+  const { title, content } = newDocumentDraft(req.body);
   const folderId = readFolderId(req.body);
   const visibility = readDocumentVisibility(req.body?.visibility);
   const context = createAccessContext(req.user);

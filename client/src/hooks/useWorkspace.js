@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
+import { markdownImportTitle, readMarkdownFile } from "../lib/markdownImport";
 
 const emptyTree = { folders: [], documents: [] };
 
@@ -143,12 +144,48 @@ export function useWorkspace(enabled) {
         body: {
           title,
           folderId,
+          ...(typeof options.content === "string" ? { content: options.content } : {}),
           ...(options.visibility ? { visibility: options.visibility } : {}),
           ...(options.userIds?.length ? { userIds: options.userIds } : {}),
         },
       });
       await refresh();
       return data.document;
+    },
+    [refresh],
+  );
+
+  /**
+   * Imports Markdown files as new documents, optionally inside a folder.
+   * A bad file does not abort the rest; failures are returned for the sidebar.
+   */
+  const importDocuments = useCallback(
+    async (files, folderId = null) => {
+      const documents = [];
+      const failures = [];
+
+      for (const file of files) {
+        try {
+          const content = await readMarkdownFile(file);
+          const data = await api("/documents", {
+            method: "POST",
+            body: {
+              title: markdownImportTitle(file),
+              folderId,
+              content,
+            },
+          });
+          documents.push(data.document);
+        } catch (error) {
+          failures.push({
+            name: file?.name ?? "File",
+            message: error.message || "Couldn't import that file.",
+          });
+        }
+      }
+
+      if (documents.length > 0) await refresh();
+      return { documents, failures };
     },
     [refresh],
   );
@@ -219,6 +256,7 @@ export function useWorkspace(enabled) {
     error,
     refresh,
     createDocument,
+    importDocuments,
     createFolder,
     renameDocument,
     deleteDocument,

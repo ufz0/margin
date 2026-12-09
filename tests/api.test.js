@@ -877,6 +877,55 @@ test("documents can be created, listed, renamed, moved, and deleted without touc
   assert.equal((await client.request(`/api/documents/${untitled.id}`)).status, 404);
 });
 
+test("imports Markdown content verbatim when creating a document", async () => {
+  const { client } = await registerUser(createClient(), "import");
+
+  const folderResponse = await client.request("/api/folders", {
+    method: "POST",
+    body: { name: "Imports", parentId: null },
+  });
+  assert.equal(folderResponse.status, 201);
+  const folder = folderResponse.body.folder;
+
+  const markdown = "---\ntitle: Imported\n---\n\n# Imported notes\n\n- one\n- two\n";
+  const importedResponse = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "Imported notes", content: markdown, folderId: folder.id },
+  });
+  assert.equal(importedResponse.status, 201);
+  const imported = importedResponse.body.document;
+  assert.equal(imported.title, "Imported notes");
+  assert.equal(imported.folderId, folder.id);
+  assert.equal(
+    await readSavedContent(documentStatePath(imported.id)),
+    markdown,
+    "imported Markdown must be stored verbatim without a generated heading",
+  );
+
+  const tree = await client.request("/api/tree");
+  assert.ok(tree.body.documents.some((item) => item.id === imported.id));
+
+  const invalidContent = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "Bad import", content: 42 },
+  });
+  assert.equal(invalidContent.status, 400);
+
+  const tooLong = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "Too long", content: "a".repeat(1_000_001) },
+  });
+  assert.equal(tooLong.status, 400);
+
+  const emptyResponse = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "", content: "" },
+  });
+  assert.equal(emptyResponse.status, 201);
+  assert.equal(emptyResponse.body.document.title, "Untitled document");
+  assert.equal(await readSavedContent(documentStatePath(emptyResponse.body.document.id)), "");
+});
+
 test("folders nest, reject cycles, and cascade delete documents and Yjs state", async () => {
   const { client } = await registerUser(createClient(), "folders");
 
