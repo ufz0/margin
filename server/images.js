@@ -91,6 +91,11 @@ export async function saveDocumentImage(
   const target = path.join(directory, `${id}.${type.extension}`);
   const db = getDb();
 
+  // Anything that awaits must happen before the quota check. node:sqlite is
+  // synchronous, so with no await between the usage query and the INSERT below
+  // concurrent uploads cannot all observe the same "under quota" snapshot.
+  await fs.mkdir(directory, { recursive: true });
+
   const documentUsage = db
     .prepare(
       `SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS total
@@ -121,7 +126,6 @@ export async function saveDocumentImage(
     }
   }
 
-  await fs.mkdir(directory, { recursive: true });
   db.prepare(
     `INSERT INTO document_images
        (id, document_id, extension, content_type, size, created_at)

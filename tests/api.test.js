@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as decoding from "lib0/decoding";
@@ -2372,4 +2373,453 @@ test("owners control public sharing and public routes respect the toggle", async
     (await fetch(`${baseUrl}${uploaded.body.image.url}`)).status,
     404,
   );
+});
+
+// --- Security regression tests -------------------------------------------------
+
+/** Starts an extra server process (own port, optional data dir) for config-specific tests. */
+async function launchServer({ dataDir: existingDir = null, env = {} } = {}) {
+  const dir = existingDir ?? (await fs.mkdtemp(path.join(os.tmpdir(), "margin-api-extra-")));
+  const port = await getFreePort();
+  const url = `http://127.0.0.1:${port}`;
+  let output = "";
+
+  const proc = spawn(process.execPath, ["server/index.js"], {
+    cwd: ROOT_DIR,
+    env: {
+      ...process.env,
+      NODE_ENV: "test",
+      HOST: "127.0.0.1",
+      PORT: String(port),
+      DATA_DIR: dir,
+      COOKIE_SECURE: "false",
+      TRUST_PROXY: "false",
+      ...env,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  proc.stdout.setEncoding("utf8");
+  proc.stderr.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => (output += chunk));
+  proc.stderr.on("data", (chunk) => (output += chunk));
+
+  const deadline = Date.now() + 15_000;
+  let healthy = false;
+  while (Date.now() < deadline && !healthy) {
+    if (proc.exitCode !== null) throw new Error(`Extra server exited early.\n${output}`);
+    try {
+      healthy = (await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(500) })).ok;
+    } catch {
+      await delay(100);
+    }
+  }
+  if (!healthy) {
+    proc.kill("SIGKILL");
+    throw new Error(`Extra server did not become healthy.\n${output}`);
+  }
+
+  return {
+    url,
+    dataDir: dir,
+    async stop({ removeData = true } = {}) {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        const exited = new Promise((resolve) => proc.once("exit", resolve));
+        proc.kill("SIGTERM");
+        await Promise.race([exited, delay(6000)]);
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+      }
+      if (removeData) await fs.rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function openEventStream(url, cookie) {
+  const controller = new AbortController();
+  const response = await fetch(`${url}/api/workspace/events`, {
+    headers: { Cookie: cookie },
+    signal: controller.signal,
+  });
+  assert.equal(response.status, 200, "workspace events should stream");
+  const reader = response.body.getReader();
+  const ended = (async () => {
+    try {
+      while (true) {
+        const { done } = await reader.read();
+        if (done) return "ended";
+      }
+    } catch {
+      return "aborted";
+    }
+  })();
+  return { ended, abort: () => controller.abort() };
+}
+
+function sha256Hex(value) {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+test("session tokens are stored hashed, never as usable bearer tokens", async () => {
+  const { client, user } = await registerUser(createClient(), "hashed-session");
+  const rawToken = client.jar.get("margin_session");
+  assert.ok(rawToken, "the session cookie should be set");
+
+  const database = new DatabaseSync(path.join(dataDir, "margin.db"), { readOnly: true });
+  try {
+    const rows = database.prepare("SELECT token FROM sessions WHERE user_id = ?").all(user.id);
+    assert.equal(rows.length, 1);
+    assert.notEqual(rows[0].token, rawToken, "the raw cookie value must not be stored");
+    assert.equal(rows[0].token, sha256Hex(rawToken));
+
+    // A leaked row must not be replayable as a login.
+    const replay = await createClient().request("/api/auth/me", {
+      headers: { Cookie: `margin_session=${rows[0].token}` },
+    });
+    assert.equal(replay.status, 401);
+  } finally {
+    database.close();
+  }
+
+  assert.equal((await client.request("/api/auth/me")).status, 200);
+  assert.equal((await client.request("/api/auth/logout", { method: "POST" })).status, 204);
+  assert.equal((await client.request("/api/auth/me")).status, 401);
+});
+
+test("sessions stored as raw tokens by older versions keep working and get hashed on boot", async () => {
+  const first = await launchServer();
+  let second = null;
+  try {
+    const client = createClient();
+    const registered = await fetch(`${first.url}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "legacy-user", password: PASSWORD }),
+    });
+    assert.equal(registered.status, 201);
+    const { user } = await registered.json();
+    await first.stop({ removeData: false });
+
+    const legacyToken = "legacy-raw-token-0123456789-abcdefghijklmnop";
+    const database = new DatabaseSync(path.join(first.dataDir, "margin.db"));
+    try {
+      database
+        .prepare(
+          "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+        )
+        .run(legacyToken, user.id, Date.now(), Date.now() + 60_000);
+    } finally {
+      database.close();
+    }
+
+    second = await launchServer({ dataDir: first.dataDir });
+    const me = await fetch(`${second.url}/api/auth/me`, {
+      headers: { Cookie: `margin_session=${legacyToken}` },
+    });
+    assert.equal(me.status, 200, "existing sign-ins must survive the upgrade");
+
+    const check = new DatabaseSync(path.join(first.dataDir, "margin.db"), { readOnly: true });
+    try {
+      const tokens = check.prepare("SELECT token FROM sessions").all().map((row) => row.token);
+      assert.ok(tokens.includes(sha256Hex(legacyToken)));
+      assert.equal(tokens.includes(legacyToken), false, "the raw token must be gone");
+    } finally {
+      check.close();
+    }
+    void client;
+  } finally {
+    await second?.stop({ removeData: false });
+    await first.stop();
+  }
+});
+
+test("COOKIE_SECURE=true marks session cookies Secure even when the proxy hides HTTPS", async () => {
+  const server = await launchServer({ env: { COOKIE_SECURE: "true", TRUST_PROXY: "true" } });
+  try {
+    // The bundled nginx reports X-Forwarded-Proto: http for every request, even
+    // when TLS is terminated one hop further out.
+    const headers = { "Content-Type": "application/json", "X-Forwarded-Proto": "http" };
+    const registered = await fetch(`${server.url}/api/auth/register`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ username: "secure-cookie", password: PASSWORD }),
+    });
+    assert.equal(registered.status, 201);
+    assert.ok(
+      registered.headers.getSetCookie().some((cookie) => /;\s*Secure/i.test(cookie)),
+      "registration cookie must be Secure",
+    );
+
+    const login = await fetch(`${server.url}/api/auth/login`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ username: "secure-cookie", password: PASSWORD }),
+    });
+    assert.equal(login.status, 200);
+    const cookies = login.headers.getSetCookie();
+    assert.ok(cookies.some((cookie) => /;\s*Secure/i.test(cookie)), "login cookie must be Secure");
+    assert.ok(cookies.every((cookie) => /;\s*HttpOnly/i.test(cookie)));
+  } finally {
+    await server.stop();
+  }
+});
+
+test("workspace event streams end when their session is revoked", async () => {
+  const { client } = await registerUser(createClient(), "sse-logout");
+  const stream = await openEventStream(baseUrl, client.jar.header());
+  try {
+    assert.equal((await client.request("/api/auth/logout", { method: "POST" })).status, 204);
+    assert.equal(await withTimeout(stream.ended, 3000, "stream to close after logout"), "ended");
+  } finally {
+    stream.abort();
+  }
+
+  const managedName = uniqueUsername("sse-managed");
+  const created = await adminSession.client.request("/api/admin/users", {
+    method: "POST",
+    body: { username: managedName, password: PASSWORD },
+  });
+  assert.equal(created.status, 201);
+  const managed = createClient();
+  assert.equal(
+    (
+      await managed.request("/api/auth/login", {
+        method: "POST",
+        body: { username: managedName, password: PASSWORD },
+      })
+    ).status,
+    200,
+  );
+  const managedStream = await openEventStream(baseUrl, managed.jar.header());
+  try {
+    const reset = await adminSession.client.request(`/api/admin/users/${created.body.user.id}`, {
+      method: "PATCH",
+      body: { password: "reset-by-admin-789" },
+    });
+    assert.equal(reset.status, 200);
+    assert.equal(
+      await withTimeout(managedStream.ended, 3000, "stream to close after password reset"),
+      "ended",
+    );
+  } finally {
+    managedStream.abort();
+  }
+});
+
+test("workspace event streams re-check their session on every heartbeat", async () => {
+  const server = await launchServer({ env: { MARGIN_SSE_HEARTBEAT_MS: "150" } });
+  let stream = null;
+  try {
+    const registered = await fetch(`${server.url}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "heartbeat-user", password: PASSWORD }),
+    });
+    assert.equal(registered.status, 201);
+    const cookie = registered.headers
+      .getSetCookie()
+      .map((value) => value.split(";")[0])
+      .join("; ");
+
+    stream = await openEventStream(server.url, cookie);
+    // Revoke the session behind the application's back, as expiry would.
+    const database = new DatabaseSync(path.join(server.dataDir, "margin.db"));
+    try {
+      database.exec("DELETE FROM sessions");
+    } finally {
+      database.close();
+    }
+    assert.equal(
+      await withTimeout(stream.ended, 5000, "stream to close once the session is gone"),
+      "ended",
+    );
+  } finally {
+    stream?.abort();
+    await server.stop();
+  }
+});
+
+test("deleting an account does not leave its documents publicly shared", async () => {
+  const name = uniqueUsername("share-deleted");
+  const created = await adminSession.client.request("/api/admin/users", {
+    method: "POST",
+    body: { username: name, password: PASSWORD },
+  });
+  assert.equal(created.status, 201);
+  const owner = createClient();
+  assert.equal(
+    (
+      await owner.request("/api/auth/login", {
+        method: "POST",
+        body: { username: name, password: PASSWORD },
+      })
+    ).status,
+    200,
+  );
+
+  const document = (
+    await owner.request("/api/documents", {
+      method: "POST",
+      body: { title: "Was public", content: "# Was public\n" },
+    })
+  ).body.document;
+  assert.equal(
+    (
+      await owner.request(`/api/documents/${document.id}/share`, {
+        method: "PATCH",
+        body: { enabled: true },
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await fetch(`${baseUrl}/api/public/documents/${document.id}`)).status, 200);
+
+  assert.equal(
+    (
+      await adminSession.client.request(`/api/admin/users/${created.body.user.id}`, {
+        method: "DELETE",
+      })
+    ).status,
+    204,
+  );
+
+  assert.equal(
+    (await fetch(`${baseUrl}/api/public/documents/${document.id}`)).status,
+    404,
+    "the public link must not outlive the owner who created it",
+  );
+  const transferred = await adminSession.client.request(`/api/documents/${document.id}`);
+  assert.equal(transferred.status, 200, "the administrator keeps the document");
+  const share = await adminSession.client.request(`/api/documents/${document.id}/share`);
+  assert.equal(share.body.share.enabled, false);
+});
+
+test("owners can still revoke a public link after losing access to the document", async () => {
+  const { client: folderOwner } = await registerUser(createClient(), "revoke-folder");
+  const { client: author } = await registerUser(createClient(), "revoke-author");
+  const { client: outsider } = await registerUser(createClient(), "revoke-outsider");
+
+  const folder = (
+    await folderOwner.request("/api/folders", {
+      method: "POST",
+      body: { name: "Soon restricted", parentId: null },
+    })
+  ).body.folder;
+  const document = (
+    await author.request("/api/documents", {
+      method: "POST",
+      body: { title: "Shared then hidden", folderId: folder.id },
+    })
+  ).body.document;
+  assert.equal(
+    (
+      await author.request(`/api/documents/${document.id}/share`, {
+        method: "PATCH",
+        body: { enabled: true },
+      })
+    ).status,
+    200,
+  );
+
+  // An administrator locks the folder down; the author can no longer open the document.
+  assert.equal(
+    (
+      await adminSession.client.request(`/api/folders/${folder.id}/access`, {
+        method: "PATCH",
+        body: { visibility: "restricted", userIds: [] },
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await author.request(`/api/documents/${document.id}`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/api/public/documents/${document.id}`)).status, 200);
+
+  // People who never owned it still learn nothing about it.
+  assert.equal((await outsider.request(`/api/documents/${document.id}/share`)).status, 404);
+  assert.equal(
+    (
+      await outsider.request(`/api/documents/${document.id}/share`, {
+        method: "PATCH",
+        body: { enabled: false },
+      })
+    ).status,
+    404,
+  );
+  assert.equal((await fetch(`${baseUrl}/api/public/documents/${document.id}`)).status, 200);
+
+  const status = await author.request(`/api/documents/${document.id}/share`);
+  assert.equal(status.status, 200);
+  assert.equal(status.body.share.enabled, true);
+  const revoked = await author.request(`/api/documents/${document.id}/share`, {
+    method: "PATCH",
+    body: { enabled: false },
+  });
+  assert.equal(revoked.status, 200);
+  assert.equal((await fetch(`${baseUrl}/api/public/documents/${document.id}`)).status, 404);
+});
+
+test("concurrent image uploads cannot exceed the per-document cap", async () => {
+  const { client } = await registerUser(createClient(), "image-race");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Image race document" },
+    })
+  ).body.document;
+
+  const results = await Promise.all(
+    Array.from({ length: 80 }, () =>
+      client.request(`/api/documents/${document.id}/images`, {
+        method: "POST",
+        rawBody: TINY_PNG,
+        headers: { "Content-Type": "image/png" },
+      }),
+    ),
+  );
+  const accepted = results.filter((result) => result.status === 201).length;
+  const rejected = results.filter((result) => result.status === 413).length;
+  assert.equal(accepted, 50, `expected exactly 50 stored images, saw ${accepted}`);
+  assert.equal(accepted + rejected, 80, "every request must be either stored or rejected");
+
+  const database = new DatabaseSync(path.join(dataDir, "margin.db"), { readOnly: true });
+  try {
+    const { count } = database
+      .prepare("SELECT COUNT(*) AS count FROM document_images WHERE document_id = ?")
+      .get(document.id);
+    assert.equal(count, 50);
+  } finally {
+    database.close();
+  }
+});
+
+test("the share status endpoint reports a link that is already public", async () => {
+  const { client } = await registerUser(createClient(), "share-status");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Status check" },
+    })
+  ).body.document;
+
+  assert.equal(
+    (await client.request(`/api/documents/${document.id}/share`)).body.share.enabled,
+    false,
+  );
+  assert.equal(
+    (
+      await client.request(`/api/documents/${document.id}/share`, {
+        method: "PATCH",
+        body: { enabled: true },
+      })
+    ).status,
+    200,
+  );
+
+  // Reopening the dialog must show the link as on, not silently claim it is private.
+  const reopened = await client.request(`/api/documents/${document.id}/share`);
+  assert.equal(reopened.status, 200);
+  assert.equal(reopened.body.share.enabled, true);
+
+  // The extra column must never leak through ordinary document payloads.
+  const fetched = await client.request(`/api/documents/${document.id}`);
+  assert.equal("publicShare" in fetched.body.document, false);
+  assert.equal("public_share" in fetched.body.document, false);
 });

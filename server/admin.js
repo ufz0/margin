@@ -8,9 +8,15 @@ import {
   validateUsername,
 } from "./auth.js";
 import { closeUserConnections } from "./collab.js";
-import { getDb, getSelfSignupEnabled, setSelfSignupEnabled, toUser } from "./db.js";
+import {
+  getDb,
+  getSelfSignupEnabled,
+  hashSessionToken,
+  setSelfSignupEnabled,
+  toUser,
+} from "./db.js";
 import { HttpError } from "./errors.js";
-import { notifyWorkspaceChanged } from "./events.js";
+import { closeEventStreams, notifyWorkspaceChanged } from "./events.js";
 import { hashPassword } from "./passwords.js";
 
 export const adminRouter = Router();
@@ -41,11 +47,13 @@ function revokeSessions(userId, exceptToken = null) {
   if (exceptToken) {
     db.prepare("DELETE FROM sessions WHERE user_id = ? AND token <> ?").run(
       userId,
-      exceptToken,
+      hashSessionToken(exceptToken),
     );
   } else {
     db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
   }
+  // Live workspace feeds were authorised by the sessions that were just removed.
+  closeEventStreams({ userId, exceptToken });
 }
 
 adminRouter.get("/settings", (_req, res) => {
@@ -193,10 +201,12 @@ adminRouter.delete("/users/:id", (req, res) => {
       req.user.id,
       target.id,
     );
-    db.prepare("UPDATE documents SET created_by = ? WHERE created_by = ?").run(
-      req.user.id,
-      target.id,
-    );
+    // A public link is a decision its owner made. Ownership moving to the
+    // administrator must not carry that decision along, so transferred
+    // documents go back to being private until their new owner shares them.
+    db.prepare(
+      "UPDATE documents SET created_by = ?, public_share = 0 WHERE created_by = ?",
+    ).run(req.user.id, target.id);
     db.prepare("DELETE FROM users WHERE id = ?").run(target.id);
     db.exec("COMMIT");
   } catch (error) {
@@ -209,6 +219,7 @@ adminRouter.delete("/users/:id", (req, res) => {
   }
 
   closeUserConnections(target.id, "Account deleted");
+  closeEventStreams({ userId: target.id });
   notifyWorkspaceChanged({ reason: "account-deleted", userId: target.id });
   res.status(204).end();
 });
