@@ -8,6 +8,10 @@ import { HttpError } from "./errors.js";
 import { readDocumentState } from "./ydoc.js";
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_IMAGES_PER_DOCUMENT = 50;
+const MAX_IMAGE_BYTES_PER_DOCUMENT = 50 * 1024 * 1024;
+const MAX_IMAGES_PER_USER = 200;
+const MAX_IMAGE_BYTES_PER_USER = 200 * 1024 * 1024;
 
 const DOCUMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const IMAGE_FILE_PATTERN = /^([A-Za-z0-9_-]{1,128})\.(png|jpg|gif|webp)$/i;
@@ -63,7 +67,12 @@ function detectImage(buffer) {
   return null;
 }
 
-export async function saveDocumentImage(documentId, buffer, originalName = "") {
+export async function saveDocumentImage(
+  documentId,
+  buffer,
+  originalName = "",
+  userId = null,
+) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw new HttpError(400, "Choose an image to upload.");
   }
@@ -82,6 +91,36 @@ export async function saveDocumentImage(documentId, buffer, originalName = "") {
   const target = path.join(directory, `${id}.${type.extension}`);
   const db = getDb();
 
+  const documentUsage = db
+    .prepare(
+      `SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS total
+       FROM document_images WHERE document_id = ?`,
+    )
+    .get(documentId);
+  if (
+    documentUsage.count >= MAX_IMAGES_PER_DOCUMENT ||
+    documentUsage.total + buffer.length > MAX_IMAGE_BYTES_PER_DOCUMENT
+  ) {
+    throw new HttpError(413, "This document has reached its image storage limit.");
+  }
+
+  if (userId) {
+    const userUsage = db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(i.size), 0) AS total
+         FROM document_images i
+         JOIN documents d ON d.id = i.document_id
+         WHERE d.created_by = ?`,
+      )
+      .get(userId);
+    if (
+      userUsage.count >= MAX_IMAGES_PER_USER ||
+      userUsage.total + buffer.length > MAX_IMAGE_BYTES_PER_USER
+    ) {
+      throw new HttpError(413, "Your account has reached its image storage limit.");
+    }
+  }
+
   await fs.mkdir(directory, { recursive: true });
   db.prepare(
     `INSERT INTO document_images
@@ -95,6 +134,9 @@ export async function saveDocumentImage(documentId, buffer, originalName = "") {
     db.prepare("DELETE FROM document_images WHERE id = ?").run(id);
     throw error;
   }
+
+  // Remove the file again if no Markdown ever references it.
+  scheduleImageCleanup(documentId, UPLOAD_GRACE_MS + 250);
 
   return {
     id,

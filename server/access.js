@@ -25,12 +25,12 @@ export function normalizeDocumentVisibility(value, fallback = VISIBILITY_INHERIT
 
 export function canManageFolder(row, user) {
   if (!row || !user) return false;
-  return Boolean(user.isAdmin || row.created_by === user.id);
+  return Boolean(user.isAdmin || user.is_admin || row.created_by === user.id);
 }
 
 export function canManageDocument(row, user) {
   if (!row || !user) return false;
-  return Boolean(user.isAdmin || row.created_by === user.id);
+  return Boolean(user.isAdmin || user.is_admin || row.created_by === user.id);
 }
 
 /**
@@ -128,7 +128,7 @@ export function createAccessContext(user = null) {
 
   function canAccessFolder(folderId, actor = user) {
     if (!actor || !folderId) return false;
-    if (actor.isAdmin) return true;
+    if (actor.isAdmin || actor.is_admin) return true;
     const row = folderById.get(folderId);
     if (!row) return false;
 
@@ -148,7 +148,7 @@ export function createAccessContext(user = null) {
   function canAccessDocument(row, actor = user) {
     if (!row || !actor) return false;
     if (row.folder_id && !canAccessFolder(row.folder_id, actor)) return false;
-    if (actor.isAdmin || row.created_by === actor.id) return true;
+    if (actor.isAdmin || actor.is_admin || row.created_by === actor.id) return true;
     if (
       row.visibility === VISIBILITY_INHERIT ||
       row.visibility === VISIBILITY_WORKSPACE ||

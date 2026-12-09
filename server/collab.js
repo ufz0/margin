@@ -5,7 +5,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { createAccessContext } from "./access.js";
-import { authenticateUpgrade } from "./auth.js";
+import { authenticateUpgrade, getUserForSession } from "./auth.js";
 import { getDb } from "./db.js";
 import { cleanupDocumentImages } from "./images.js";
 import {
@@ -18,6 +18,11 @@ const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
 const MESSAGE_QUERY_AWARENESS = 3;
 const SAVE_DEBOUNCE_MS = 500;
+const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
+const MAX_DOCUMENT_TEXT_LENGTH = 2_000_000;
+const MAX_DOCUMENT_STATE_BYTES = 4 * 1024 * 1024;
+const SESSION_SWEEP_MS = 30_000;
+const FALLBACK_COLOR = "#8b877c";
 
 const rooms = new Map();
 let wss = null;
@@ -37,13 +42,71 @@ function createRoom(documentId) {
     users: new Map(),
     saveTimer: null,
     saveChain: Promise.resolve(),
+    sessionTimer: null,
+    overQuota: false,
     ready: null,
     deleted: false,
     closing: false,
   };
 
   room.ready = loadRoom(room);
+  room.sessionTimer = setInterval(() => sweepSessions(room), SESSION_SWEEP_MS);
+  room.sessionTimer.unref?.();
   return room;
+}
+
+/** Rewrites presence to the authenticated account so users cannot impersonate. */
+function serverPresence(user) {
+  const color = /^#[0-9a-f]{6}$/i.test(user?.color ?? "")
+    ? user.color
+    : FALLBACK_COLOR;
+  return {
+    id: user.id,
+    username: user.username,
+    name: user.username,
+    color,
+    colorLight: `${color}33`,
+  };
+}
+
+/** Closes sockets whose session was revoked or whose document access changed. */
+function sweepSessions(room) {
+  if (room.deleted || room.closing || room.conns.size === 0) return;
+
+  let row;
+  let context;
+  try {
+    row = getDb()
+      .prepare(
+        "SELECT id, folder_id, created_by, visibility FROM documents WHERE id = ?",
+      )
+      .get(room.id);
+    context = createAccessContext();
+  } catch (error) {
+    console.error(`[collab] Session sweep failed for ${room.id}: ${error.message}`);
+    return;
+  }
+
+  for (const [ws, connection] of room.conns) {
+    const currentUser = getUserForSession(connection.token);
+    if (!currentUser) {
+      try {
+        ws.close(4401, "Session ended");
+      } catch {
+        // Already closing.
+      }
+      continue;
+    }
+    if (!row || !context.canAccessDocument(row, currentUser)) {
+      try {
+        ws.close(4403, "Access removed");
+      } catch {
+        // Already closing.
+      }
+      continue;
+    }
+    room.users.set(ws, { ...connection, user: currentUser });
+  }
 }
 
 async function loadRoom(room) {
@@ -57,7 +120,19 @@ async function loadRoom(room) {
   }
 
   room.doc.on("update", (update, origin) => {
-    if (room.deleted || room.closing) return;
+    if (room.deleted || room.closing || room.overQuota) return;
+
+    if (room.doc.getText("content").length > MAX_DOCUMENT_TEXT_LENGTH) {
+      room.overQuota = true;
+      for (const conn of room.conns.keys()) {
+        try {
+          conn.close(1013, "Document is too large");
+        } catch {
+          // Already closing.
+        }
+      }
+      return;
+    }
 
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MESSAGE_SYNC);
@@ -73,11 +148,21 @@ async function loadRoom(room) {
   room.awareness.on("update", ({ added, updated, removed }, origin) => {
     if (room.deleted || room.closing) return;
 
-    const controlled = room.conns.get(origin);
+    const connection = room.users.get(origin);
+    const controlled = connection ? room.conns.get(origin) : null;
     if (controlled) {
       for (const clientId of added) controlled.add(clientId);
       for (const clientId of updated) controlled.add(clientId);
       for (const clientId of removed) controlled.delete(clientId);
+    }
+
+    // Presence fields are client supplied; replace identity and color with the
+    // authenticated account before relaying so nobody can impersonate a peer.
+    if (connection) {
+      for (const clientId of [...added, ...updated]) {
+        const state = room.awareness.getStates().get(clientId);
+        if (state) state.user = serverPresence(connection.user);
+      }
     }
 
     const changedClients = [...added, ...updated, ...removed];
@@ -122,7 +207,19 @@ function scheduleSave(room) {
 }
 
 function queueSave(room) {
+  if (room.overQuota) return Promise.resolve();
   const state = Y.encodeStateAsUpdate(room.doc);
+  if (state.byteLength > MAX_DOCUMENT_STATE_BYTES) {
+    room.overQuota = true;
+    for (const ws of room.conns.keys()) {
+      try {
+        ws.close(1013, "Document is too large");
+      } catch {
+        // Already closing.
+      }
+    }
+    return Promise.resolve();
+  }
   room.saveChain = room.saveChain
     .catch(() => {})
     .then(async () => {
@@ -167,6 +264,7 @@ async function finalizeIfEmpty(room) {
 
   room.closing = true;
   rooms.delete(room.id);
+  if (room.sessionTimer) clearInterval(room.sessionTimer);
   room.awareness.destroy();
   room.doc.destroy();
 }
@@ -265,10 +363,10 @@ function sendAwarenessSnapshot(room, ws) {
   safeSend(ws, encoding.toUint8Array(encoder));
 }
 
-function setupConnection(ws, documentId, user) {
+function setupConnection(ws, documentId, user, token) {
   const room = getRoom(documentId);
   room.conns.set(ws, new Set());
-  room.users.set(ws, user);
+  room.users.set(ws, { user, token });
 
   let ready = false;
   const pending = [];
@@ -337,6 +435,7 @@ export async function deleteDocumentState(documentId) {
     await room.ready.catch(() => {});
     await room.saveChain.catch(() => {});
     room.closing = true;
+    if (room.sessionTimer) clearInterval(room.sessionTimer);
     room.awareness.destroy();
     room.doc.destroy();
   }
@@ -359,8 +458,8 @@ export function pruneDocumentConnections(documentId) {
     .get(documentId);
   const context = createAccessContext();
 
-  for (const [ws, user] of room.users) {
-    if (row && context.canAccessDocument(row, user)) continue;
+  for (const [ws, connection] of room.users) {
+    if (row && context.canAccessDocument(row, connection.user)) continue;
     try {
       ws.close(row ? 4403 : 4404, row ? "Access removed" : "Document not found");
     } catch {
@@ -387,11 +486,30 @@ export function pruneFolderConnections(folderId) {
 }
 
 /** Closes every collaboration socket belonging to an account. */
-export function closeUserConnections(userId, reason = "Account unavailable") {
+export function closeUserConnections(
+  userId,
+  reason = "Account unavailable",
+  code = 4401,
+) {
   if (!userId) return;
   for (const room of rooms.values()) {
-    for (const [ws, user] of room.users) {
-      if (user?.id !== userId) continue;
+    for (const [ws, connection] of room.users) {
+      if (connection.user?.id !== userId) continue;
+      try {
+        ws.close(code, reason);
+      } catch {
+        // The close handler will clean the connection up.
+      }
+    }
+  }
+}
+
+/** Closes sockets created from a specific session, used immediately on logout. */
+export function closeSessionConnections(token, reason = "Signed out") {
+  if (!token) return;
+  for (const room of rooms.values()) {
+    for (const [ws, connection] of room.users) {
+      if (connection.token !== token) continue;
       try {
         ws.close(4401, reason);
       } catch {
@@ -411,12 +529,29 @@ function rejectUpgrade(socket, status, message) {
   }
 }
 
+function upgradeOriginAllowed(request) {
+  const origin = request.headers.origin;
+  if (!origin) return true;
+  try {
+    const url = new URL(origin);
+    const hosts = [request.headers.host, request.headers["x-forwarded-host"]].filter(Boolean);
+    return hosts.includes(url.host);
+  } catch {
+    return false;
+  }
+}
+
 function handleUpgrade(request, socket, head) {
   let pathname;
   try {
     pathname = new URL(request.url, "http://localhost").pathname;
   } catch {
     rejectUpgrade(socket, 400, "Bad Request");
+    return;
+  }
+
+  if (!upgradeOriginAllowed(request)) {
+    rejectUpgrade(socket, 403, "Forbidden");
     return;
   }
 
@@ -434,22 +569,24 @@ function handleUpgrade(request, socket, head) {
     return;
   }
 
-  let user = null;
+  let auth = null;
   try {
-    user = authenticateUpgrade(request);
+    auth = authenticateUpgrade(request);
   } catch (error) {
     console.error(`[collab] Session lookup failed: ${error.message}`);
   }
 
   let document = null;
-  if (user) {
+  if (auth?.user) {
     try {
       const row = getDb()
         .prepare(
           "SELECT id, folder_id, created_by, visibility FROM documents WHERE id = ?",
         )
         .get(documentId);
-      if (row && createAccessContext().canAccessDocument(row, user)) document = row;
+      if (row && createAccessContext().canAccessDocument(row, auth.user)) {
+        document = row;
+      }
     } catch (error) {
       console.error(`[collab] Document lookup failed: ${error.message}`);
     }
@@ -457,7 +594,7 @@ function handleUpgrade(request, socket, head) {
 
   try {
     wss.handleUpgrade(request, socket, head, (ws) => {
-      if (!user) {
+      if (!auth?.user) {
         ws.close(4401, "Not signed in");
         return;
       }
@@ -465,7 +602,7 @@ function handleUpgrade(request, socket, head) {
         ws.close(4404, "Document not found");
         return;
       }
-      setupConnection(ws, documentId, user);
+      setupConnection(ws, documentId, auth.user, auth.token);
     });
   } catch (error) {
     console.error(`[collab] Upgrade failed: ${error.message}`);
@@ -477,7 +614,7 @@ export function attachCollab(httpServer) {
   if (wss) throw new Error("Collaboration server is already attached");
 
   httpServerRef = httpServer;
-  wss = new WebSocketServer({ noServer: true });
+  wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD_BYTES });
   httpServer.on("upgrade", handleUpgrade);
 
   return { close: closeCollab };
@@ -509,6 +646,7 @@ export async function closeCollab() {
       }
       room.conns.clear();
       room.users.clear();
+      if (room.sessionTimer) clearInterval(room.sessionTimer);
 
       await room.ready.catch(() => {});
       await queueSave(room);

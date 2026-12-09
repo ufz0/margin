@@ -27,6 +27,7 @@ export const HOST = process.env.HOST || "0.0.0.0";
 export const NODE_ENV = process.env.NODE_ENV || "development";
 export const IS_PRODUCTION = NODE_ENV === "production";
 export const COOKIE_SECURE = process.env.COOKIE_SECURE === "true";
+export const TRUST_PROXY = process.env.TRUST_PROXY === "true";
 
 export function ensureDataDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true });

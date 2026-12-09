@@ -26,6 +26,7 @@ import { writeTextDocumentState } from "./ydoc.js";
 
 const MAX_NAME_LENGTH = 80;
 const MAX_CONTENT_LENGTH = 1_000_000;
+const MAX_FOLDER_DEPTH = 64;
 const DOCUMENT_COLUMNS =
   "d.id, d.title, d.folder_id, d.created_by, d.created_at, d.updated_at, d.visibility";
 const FOLDER_COLUMNS =
@@ -218,6 +219,124 @@ function wouldCreateCycle(folderId, parentId) {
   return Boolean(hit);
 }
 
+function folderTreeIndex() {
+  const rows = getDb().prepare(`SELECT ${FOLDER_COLUMNS} FROM folders f`).all();
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const children = new Map();
+  for (const row of rows) {
+    if (!row.parent_id) continue;
+    const list = children.get(row.parent_id) ?? [];
+    list.push(row);
+    children.set(row.parent_id, list);
+  }
+  return { byId, children };
+}
+
+function folderDepth(folderId, byId) {
+  let depth = 0;
+  const seen = new Set();
+  let cursor = folderId;
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
+    const row = byId.get(cursor);
+    if (!row || !row.parent_id) break;
+    cursor = row.parent_id;
+    depth += 1;
+  }
+  return depth;
+}
+
+function subtreeHeight(folderId, children) {
+  let height = 0;
+  const seen = new Set();
+  const stack = [{ id: folderId, depth: 0 }];
+  while (stack.length > 0) {
+    const { id, depth } = stack.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (depth > height) height = depth;
+    for (const child of children.get(id) ?? []) {
+      stack.push({ id: child.id, depth: depth + 1 });
+    }
+  }
+  return height;
+}
+
+function assertFolderDepth(parentId, movedFolderId = null) {
+  const index = folderTreeIndex();
+  const baseDepth = parentId ? folderDepth(parentId, index.byId) + 1 : 0;
+  const height = movedFolderId ? subtreeHeight(movedFolderId, index.children) : 0;
+  if (baseDepth + height > MAX_FOLDER_DEPTH) {
+    throw new HttpError(
+      400,
+      `Folders can be nested at most ${MAX_FOLDER_DEPTH} levels deep.`,
+    );
+  }
+}
+
+function collectFolderSubtree(folderId) {
+  const index = folderTreeIndex();
+  const result = [];
+  const seen = new Set();
+  const stack = [{ id: folderId, depth: 0 }];
+  while (stack.length > 0) {
+    const { id, depth } = stack.pop();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const row = index.byId.get(id);
+    if (!row) continue;
+    result.push({ row, depth });
+    for (const child of index.children.get(id) ?? []) {
+      stack.push({ id: child.id, depth: depth + 1 });
+    }
+  }
+  return result;
+}
+
+function folderSubtreeDocuments(subtree) {
+  const db = getDb();
+  const statement = db.prepare(
+    "SELECT id, folder_id, created_by FROM documents WHERE folder_id = ?",
+  );
+  const documents = [];
+  for (const { row } of subtree) documents.push(...statement.all(row.id));
+  return documents;
+}
+
+function folderHasForeignDocuments(folderId, userId) {
+  const db = getDb();
+  const statement = db.prepare(
+    "SELECT 1 AS hit FROM documents WHERE folder_id = ? AND created_by <> ? LIMIT 1",
+  );
+  return collectFolderSubtree(folderId).some(({ row }) =>
+    Boolean(statement.get(row.id, userId)),
+  );
+}
+
+function documentAudience(row, context) {
+  const ids = new Set();
+  for (const actor of context.activeUsers()) {
+    if (context.canAccessDocument(row, actor)) ids.add(actor.id);
+  }
+  return ids;
+}
+
+function folderAudience(folderId, context) {
+  const ids = new Set();
+  for (const actor of context.activeUsers()) {
+    if (context.canAccessFolder(folderId, actor)) ids.add(actor.id);
+  }
+  return ids;
+}
+
+function unionAudiences(...audiences) {
+  const ids = new Set();
+  for (const audience of audiences) {
+    for (const id of audience) ids.add(id);
+  }
+  return ids;
+}
+
 function newDocumentDraft(body) {
   const value = body?.title;
   let title = "Untitled document";
@@ -312,6 +431,7 @@ workspaceRouter.post("/folders", requireAuth, (req, res) => {
   if (parentId !== null && !context.canAccessFolder(parentId, req.user)) {
     throw new HttpError(404, "Parent folder not found.");
   }
+  assertFolderDepth(parentId);
 
   const eligible = parentId
     ? context.usersWithFolderAccess(parentId)
@@ -364,7 +484,10 @@ workspaceRouter.post("/folders", requireAuth, (req, res) => {
     throw error;
   }
 
-  notifyWorkspaceChanged({ reason: "folder-created", folderId: folder.id });
+  notifyWorkspaceChanged(
+    { reason: "folder-created", folderId: folder.id },
+    folderAudience(folder.id, createAccessContext(req.user)),
+  );
   res.status(201).json({ folder });
 });
 
@@ -400,9 +523,20 @@ workspaceRouter.patch("/folders/:id", requireAuth, (req, res) => {
         "A folder cannot be moved inside itself or one of its subfolders.",
       );
     }
+    if (nextParentId !== (existing.parent_id ?? null)) {
+      if (!req.user.isAdmin && folderHasForeignDocuments(existing.id, req.user.id)) {
+        throw new HttpError(
+          403,
+          "This folder contains documents owned by other people. Only an administrator can move it.",
+        );
+      }
+      assertFolderDepth(nextParentId, existing.id);
+    }
     parentId = nextParentId;
     changed = true;
   }
+
+  const previousAudience = folderAudience(existing.id, context);
 
   if (changed) {
     db.prepare("UPDATE folders SET name = ?, parent_id = ? WHERE id = ?").run(
@@ -416,7 +550,10 @@ workspaceRouter.patch("/folders/:id", requireAuth, (req, res) => {
   const fresh = folderRow(existing.id);
   const folder = toFolder(fresh);
   folder.canManage = canManageFolder(fresh, req.user);
-  notifyWorkspaceChanged({ reason: "folder-updated", folderId: folder.id });
+  notifyWorkspaceChanged(
+    { reason: "folder-updated", folderId: folder.id },
+    unionAudiences(previousAudience, folderAudience(folder.id, createAccessContext(req.user))),
+  );
   res.json({ folder });
 });
 
@@ -431,16 +568,19 @@ workspaceRouter.delete("/folders/:id", requireAuth, async (req, res) => {
     throw new HttpError(403, "Only the owner or an administrator can delete this folder.");
   }
 
-  const documents = db
-    .prepare(
-      `WITH RECURSIVE subtree(id) AS (
-         SELECT id FROM folders WHERE id = ?
-         UNION ALL
-         SELECT f.id FROM folders f JOIN subtree s ON f.parent_id = s.id
-       )
-       SELECT d.id, d.created_by FROM documents d JOIN subtree s ON d.folder_id = s.id`,
-    )
-    .all(existing.id);
+  const subtree = collectFolderSubtree(existing.id);
+  const documents = folderSubtreeDocuments(subtree);
+  const audience = folderAudience(existing.id, context);
+
+  const protectedFolder = subtree.some(
+    ({ row }) => !canManageFolder(row, req.user),
+  );
+  if (protectedFolder) {
+    throw new HttpError(
+      403,
+      "This folder contains folders that only their owner or an administrator can delete.",
+    );
+  }
 
   const protectedDocument = documents.some(
     (row) => !canManageDocument({ created_by: row.created_by }, req.user),
@@ -452,13 +592,33 @@ workspaceRouter.delete("/folders/:id", requireAuth, async (req, res) => {
     );
   }
 
-  // Foreign keys cascade through subfolders and their documents.
-  db.prepare("DELETE FROM folders WHERE id = ?").run(existing.id);
-  notifyWorkspaceChanged({
-    reason: "folder-deleted",
-    folderId: existing.id,
-    documentIds: documents.map((row) => row.id),
-  });
+  // Delete documents and then folders from the deepest level up. This avoids
+  // SQLite's recursive-trigger depth limit on very old, deeply nested trees.
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const deleteDocument = db.prepare("DELETE FROM documents WHERE id = ?");
+    for (const document of documents) deleteDocument.run(document.id);
+    const deleteFolder = db.prepare("DELETE FROM folders WHERE id = ?");
+    const deepestFirst = [...subtree].sort((a, b) => b.depth - a.depth);
+    for (const { row } of deepestFirst) deleteFolder.run(row.id);
+    db.exec("COMMIT");
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // The transaction may already be rolled back by SQLite.
+    }
+    throw error;
+  }
+
+  notifyWorkspaceChanged(
+    {
+      reason: "folder-deleted",
+      folderId: existing.id,
+      documentIds: documents.map((row) => row.id),
+    },
+    audience,
+  );
   await Promise.all(documents.map((row) => deleteDocumentImages(row.id)));
   await cleanupDocumentStates(documents.map((row) => row.id));
 
@@ -499,6 +659,27 @@ workspaceRouter.patch("/folders/:id/access", requireAuth, (req, res) => {
       ).filter((userId) => userId !== row.created_by)
     : null;
 
+  const currentGrants = context.folderGrants.get(row.id) ?? new Set();
+  const nextGrants = userIds === null ? null : new Set(userIds);
+  const accessChanged =
+    visibility !== (row.visibility ?? "workspace") ||
+    (nextGrants !== null &&
+      (nextGrants.size !== currentGrants.size ||
+        [...nextGrants].some((userId) => !currentGrants.has(userId))));
+
+  if (
+    accessChanged &&
+    !req.user.isAdmin &&
+    folderHasForeignDocuments(row.id, req.user.id)
+  ) {
+    throw new HttpError(
+      403,
+      "This folder contains documents owned by other people. Only an administrator can change its access.",
+    );
+  }
+
+  const previousAudience = folderAudience(row.id, context);
+
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare("UPDATE folders SET visibility = ? WHERE id = ?").run(
@@ -523,10 +704,13 @@ workspaceRouter.patch("/folders/:id/access", requireAuth, (req, res) => {
   }
 
   pruneFolderConnections(row.id);
-  notifyWorkspaceChanged({ reason: "folder-access", folderId: row.id });
+  const freshContext = createAccessContext(req.user);
+  notifyWorkspaceChanged(
+    { reason: "folder-access", folderId: row.id },
+    unionAudiences(previousAudience, folderAudience(row.id, freshContext)),
+  );
 
   const fresh = folderRow(row.id);
-  const freshContext = createAccessContext(req.user);
   res.json({ access: folderAccessPayload(fresh, req.user, freshContext) });
 });
 
@@ -602,7 +786,10 @@ workspaceRouter.post("/documents", requireAuth, async (req, res) => {
     throw error;
   }
 
-  notifyWorkspaceChanged({ reason: "document-created", documentId: document.id });
+  notifyWorkspaceChanged(
+    { reason: "document-created", documentId: document.id },
+    documentAudience(documentRow(document.id), createAccessContext(req.user)),
+  );
   res.status(201).json({ document });
 });
 
@@ -625,6 +812,7 @@ workspaceRouter.post(
       row.id,
       req.body,
       typeof filename === "string" ? filename : "",
+      req.user.id,
     );
     res.status(201).json({ image });
   },
@@ -670,6 +858,8 @@ workspaceRouter.patch("/documents/:id/access", requireAuth, (req, res) => {
       )
     : null;
 
+  const previousAudience = documentAudience(row, context);
+
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare("UPDATE documents SET visibility = ?, updated_at = ? WHERE id = ?").run(
@@ -697,10 +887,13 @@ workspaceRouter.patch("/documents/:id/access", requireAuth, (req, res) => {
   }
 
   pruneDocumentConnections(row.id);
-  notifyWorkspaceChanged({ reason: "document-access", documentId: row.id });
-
   const fresh = documentRow(row.id);
   const freshContext = createAccessContext(req.user);
+  notifyWorkspaceChanged(
+    { reason: "document-access", documentId: row.id },
+    unionAudiences(previousAudience, documentAudience(fresh, freshContext)),
+  );
+
   res.json({ access: documentAccessPayload(fresh, req.user, freshContext) });
 });
 
@@ -731,13 +924,20 @@ workspaceRouter.patch("/documents/:id", requireAuth, (req, res) => {
     changed = true;
   }
 
+  const previousAudience = documentAudience(existing, context);
+
   if (changed) {
     db.prepare("UPDATE documents SET title = ?, folder_id = ?, updated_at = ? WHERE id = ?")
       .run(title, folderId, Date.now(), existing.id);
     if (folderId !== (existing.folder_id ?? null)) {
       pruneDocumentConnections(existing.id);
     }
-    notifyWorkspaceChanged({ reason: "document-updated", documentId: existing.id });
+    const fresh = documentRow(existing.id);
+    const freshContext = createAccessContext(req.user);
+    notifyWorkspaceChanged(
+      { reason: "document-updated", documentId: existing.id },
+      unionAudiences(previousAudience, documentAudience(fresh, freshContext)),
+    );
   }
 
   const document = documentForResponse(documentRow(existing.id), req.user);
@@ -752,8 +952,12 @@ workspaceRouter.delete("/documents/:id", requireAuth, async (req, res) => {
     throw new HttpError(403, "Only the owner or an administrator can delete this document.");
   }
 
+  const audience = documentAudience(existing, createAccessContext(req.user));
   db.prepare("DELETE FROM documents WHERE id = ?").run(existing.id);
-  notifyWorkspaceChanged({ reason: "document-deleted", documentId: existing.id });
+  notifyWorkspaceChanged(
+    { reason: "document-deleted", documentId: existing.id },
+    audience,
+  );
   await deleteDocumentImages(existing.id);
   await cleanupDocumentStates([existing.id]);
 

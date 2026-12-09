@@ -243,6 +243,47 @@ function waitForSocketClose(ws, timeout = 5000) {
   });
 }
 
+/** Resolves with the HTTP status when the upgrade is rejected, else "open". */
+function tryUpgrade(documentId, cookie, origin) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${wsBaseUrl}/collab/${documentId}`, {
+      headers: { Cookie: cookie, Origin: origin },
+    });
+    const timer = setTimeout(() => {
+      try {
+        ws.terminate();
+      } catch {
+        // Already closed.
+      }
+      reject(new Error("Timed out opening WebSocket"));
+    }, 5000);
+
+    ws.on("unexpected-response", (_request, response) => {
+      clearTimeout(timer);
+      const status = response.statusCode;
+      response.resume();
+      try {
+        ws.terminate();
+      } catch {
+        // Already closed.
+      }
+      resolve(status);
+    });
+    ws.on("open", () => {
+      clearTimeout(timer);
+      try {
+        ws.close();
+      } catch {
+        // Already closed.
+      }
+      resolve("open");
+    });
+    ws.on("error", () => {
+      // A rejected upgrade is reported through unexpected-response.
+    });
+  });
+}
+
 class CollabClient {
   constructor(documentId, cookie) {
     this.doc = new Y.Doc();
@@ -388,6 +429,7 @@ before(async () => {
       PORT: String(port),
       DATA_DIR: dataDir,
       COOKIE_SECURE: "false",
+      TRUST_PROXY: "true",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1774,4 +1816,462 @@ test("collaboration syncs content, relays awareness, and flushes on disconnect",
     if (observer) await observer.close();
     if (reloaded) await reloaded.close();
   }
+});
+
+test("security headers and cross-origin writes are enforced", async () => {
+  const health = await fetch(`${baseUrl}/api/health`);
+  assert.equal(health.headers.get("x-frame-options"), "DENY");
+  assert.equal(health.headers.get("referrer-policy"), "no-referrer");
+  assert.match(health.headers.get("permissions-policy") ?? "", /camera=\(\)/);
+  assert.match(health.headers.get("cache-control") ?? "", /no-store/);
+
+  const { client } = await registerUser(createClient(), "csrf");
+  const blocked = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "Cross origin" },
+    headers: { Origin: "https://evil.example" },
+  });
+  assert.equal(blocked.status, 403);
+
+  const allowed = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "Same origin" },
+    headers: { Origin: new URL(baseUrl).origin },
+  });
+  assert.equal(allowed.status, 201);
+
+  const secureLogin = await createClient().request("/api/auth/login", {
+    method: "POST",
+    body: { username: (await registerUser(createClient(), "secure")).username, password: PASSWORD },
+    headers: { "X-Forwarded-Proto": "https" },
+  });
+  assert.equal(secureLogin.status, 200);
+  const cookies =
+    typeof secureLogin.headers.getSetCookie === "function"
+      ? secureLogin.headers.getSetCookie()
+      : [secureLogin.headers.get("set-cookie")];
+  assert.ok(cookies.some((cookie) => /;\s*Secure/i.test(cookie)));
+});
+
+test("repeated login failures are rate limited", async () => {
+  const { client, username } = await registerUser(createClient(), "throttle");
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const response = await client.request("/api/auth/login", {
+      method: "POST",
+      body: { username, password: "wrong-password" },
+    });
+    assert.equal(response.status, 401);
+  }
+
+  const blocked = await client.request("/api/auth/login", {
+    method: "POST",
+    body: { username, password: PASSWORD },
+  });
+  assert.equal(blocked.status, 429);
+
+  const other = await registerUser(createClient(), "throttle-other");
+  const otherLogin = await createClient().request("/api/auth/login", {
+    method: "POST",
+    body: { username: other.username, password: other.password },
+  });
+  assert.equal(otherLogin.status, 200);
+});
+
+test("signing out closes live collaboration sockets", async () => {
+  const { client } = await registerUser(createClient(), "logout-ws");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Logout socket" },
+    })
+  ).body.document;
+
+  const collab = await new CollabClient(document.id, client.jar.header()).connect();
+  try {
+    assert.equal(
+      (await client.request("/api/auth/logout", { method: "POST" })).status,
+      204,
+    );
+    const closed = await withTimeout(
+      collab.closed,
+      5000,
+      "logout closes the collaboration socket",
+    );
+    assert.equal(closed.code, 4401);
+    assert.equal((await client.request("/api/auth/me")).status, 401);
+  } finally {
+    await collab.close();
+  }
+});
+
+test("collaboration upgrades reject foreign origins", async () => {
+  const { client } = await registerUser(createClient(), "ws-origin");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Origin document" },
+    })
+  ).body.document;
+
+  assert.equal(
+    await tryUpgrade(document.id, client.jar.header(), "https://evil.example"),
+    403,
+  );
+  assert.equal(
+    await tryUpgrade(document.id, client.jar.header(), new URL(baseUrl).origin),
+    "open",
+  );
+});
+
+test("folder owners cannot re-share folders containing documents owned by others", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "acl-owner");
+  const { client: memberClient, user: memberUser } = await registerUser(
+    createClient(),
+    "acl-member",
+  );
+
+  const folder = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Shared folder", parentId: null },
+    })
+  ).body.folder;
+  const document = (
+    await memberClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Member document", folderId: folder.id },
+    })
+  ).body.document;
+
+  const deniedAccess = await ownerClient.request(`/api/folders/${folder.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [] },
+  });
+  assert.equal(deniedAccess.status, 403);
+
+  const parent = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Other parent", parentId: null },
+    })
+  ).body.folder;
+  const deniedMove = await ownerClient.request(`/api/folders/${folder.id}`, {
+    method: "PATCH",
+    body: { parentId: parent.id },
+  });
+  assert.equal(deniedMove.status, 403);
+
+  const renamed = await ownerClient.request(`/api/folders/${folder.id}`, {
+    method: "PATCH",
+    body: { name: "Renamed folder" },
+  });
+  assert.equal(renamed.status, 200);
+
+  const adminAccess = await adminSession.client.request(
+    `/api/folders/${folder.id}/access`,
+    {
+      method: "PATCH",
+      body: { visibility: "restricted", userIds: [] },
+    },
+  );
+  assert.equal(adminAccess.status, 200);
+  assert.equal(document.createdBy, memberUser.id);
+});
+
+test("folder deletion protects subfolders owned by others", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "sub-owner");
+  const { client: memberClient } = await registerUser(createClient(), "sub-member");
+
+  const parent = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Parent folder", parentId: null },
+    })
+  ).body.folder;
+  const child = (
+    await memberClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Member subfolder", parentId: parent.id },
+    })
+  ).body.folder;
+
+  const denied = await ownerClient.request(`/api/folders/${parent.id}`, {
+    method: "DELETE",
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(
+    (await memberClient.request(`/api/folders/${child.id}/access`)).status,
+    200,
+  );
+
+  assert.equal(
+    (
+      await adminSession.client.request(`/api/folders/${parent.id}`, {
+        method: "DELETE",
+      })
+    ).status,
+    204,
+  );
+  assert.equal(
+    (await memberClient.request(`/api/folders/${child.id}/access`)).status,
+    404,
+  );
+});
+
+test("folder nesting stops before SQLite's cascade limit", async () => {
+  const { client } = await registerUser(createClient(), "deep");
+  let parentId = null;
+  let rootId = null;
+  let created = 0;
+  let rejected = false;
+
+  for (let level = 0; level < 70; level += 1) {
+    const response = await client.request("/api/folders", {
+      method: "POST",
+      body: { name: `Level ${level}`, parentId },
+    });
+    if (response.status === 201) {
+      parentId = response.body.folder.id;
+      rootId ??= parentId;
+      created += 1;
+      continue;
+    }
+    assert.equal(response.status, 400);
+    assert.match(response.body.error, /nested at most/i);
+    rejected = true;
+    break;
+  }
+
+  assert.equal(rejected, true);
+  assert.equal(created, 65);
+  assert.equal(
+    (await client.request(`/api/folders/${rootId}`, { method: "DELETE" })).status,
+    204,
+  );
+});
+
+test("workspace events omit resources the listener cannot see", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "sse-owner");
+  const { client: guestClient } = await registerUser(createClient(), "sse-guest");
+
+  const controller = new AbortController();
+  let streamText = "";
+  try {
+    const events = await fetch(`${baseUrl}/api/workspace/events`, {
+      headers: { Cookie: guestClient.jar.header() },
+      signal: controller.signal,
+    });
+    assert.equal(events.status, 200);
+    const reader = events.body.getReader();
+    const decoder = new TextDecoder();
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          streamText += decoder.decode(value, { stream: true });
+        }
+      } catch {
+        // Aborted at the end of the test.
+      }
+    })();
+
+    const restricted = await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Secret document", visibility: "restricted", userIds: [] },
+    });
+    assert.equal(restricted.status, 201);
+    await delay(500);
+    assert.equal(
+      streamText.includes(restricted.body.document.id),
+      false,
+      "restricted document ids must not be broadcast",
+    );
+
+    const shared = await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Shared document" },
+    });
+    assert.equal(shared.status, 201);
+    await waitFor(() => streamText.includes(shared.body.document.id), {
+      label: "visible document event",
+    });
+
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+  }
+});
+
+test("orphan image uploads are cleaned up without a document edit", async () => {
+  const { client } = await registerUser(createClient(), "orphan-image");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Orphan image document" },
+    })
+  ).body.document;
+
+  const uploaded = await client.request(`/api/documents/${document.id}/images`, {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
+  const imageFile = path.join(
+    dataDir,
+    "images",
+    document.id,
+    `${uploaded.body.image.id}.png`,
+  );
+  await fs.access(imageFile);
+
+  await waitFor(
+    async () => {
+      try {
+        await fs.access(imageFile);
+        return false;
+      } catch {
+        return true;
+      }
+    },
+    { timeout: 12_000, interval: 250, label: "orphan image cleanup" },
+  );
+});
+
+test("presence identity is tied to the authenticated account", async () => {
+  const { client: ownerClient, user: owner } = await registerUser(createClient(), "presence-owner");
+  const { client: guestClient, user: guest } = await registerUser(createClient(), "presence-guest");
+  const document = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Presence document" },
+    })
+  ).body.document;
+
+  const spoof = await new CollabClient(document.id, guestClient.jar.header()).connect();
+  let observer = null;
+  try {
+    spoof.awareness.setLocalState({
+      user: {
+        id: owner.id,
+        username: owner.username,
+        name: owner.username,
+        color: "#000000",
+      },
+    });
+
+    observer = await new CollabClient(document.id, ownerClient.jar.header()).connect();
+    await waitFor(
+      () => {
+        const states = [...observer.awareness.getStates().values()];
+        const relayed = states.find((state) => state.user?.id === guest.id);
+        return (
+          relayed?.user?.username === guest.username &&
+          relayed?.user?.color !== "#000000" &&
+          !states.some((state) => state.user?.id === owner.id)
+        );
+      },
+      { label: "presence identity rewrite" },
+    );
+  } finally {
+    if (observer) await observer.close();
+    await spoof.close();
+  }
+});
+
+test("demoting an administrator closes their collaboration sockets", async () => {
+  const { client, user } = await registerUser(createClient(), "demote");
+  assert.equal(
+    (
+      await adminSession.client.request(`/api/admin/users/${user.id}`, {
+        method: "PATCH",
+        body: { isAdmin: true },
+      })
+    ).status,
+    200,
+  );
+
+  const document = (
+    await adminSession.client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Admin document", visibility: "restricted" },
+    })
+  ).body.document;
+
+  const collab = await new CollabClient(document.id, client.jar.header()).connect();
+  try {
+    assert.equal(
+      (
+        await adminSession.client.request(`/api/admin/users/${user.id}`, {
+          method: "PATCH",
+          body: { isAdmin: false },
+        })
+      ).status,
+      200,
+    );
+    const closed = await withTimeout(
+      collab.closed,
+      5000,
+      "demotion closes the collaboration socket",
+    );
+    assert.equal(closed.code, 4403);
+  } finally {
+    await collab.close();
+  }
+});
+
+test("oversized collaboration updates are rejected", async () => {
+  const { client } = await registerUser(createClient(), "oversize");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Oversize document" },
+    })
+  ).body.document;
+
+  const collab = await new CollabClient(document.id, client.jar.header()).connect();
+  try {
+    const text = collab.doc.getText("content");
+    collab.doc.transact(() => {
+      text.insert(0, "x".repeat(3 * 1024 * 1024));
+    });
+    const closed = await withTimeout(
+      collab.closed,
+      5000,
+      "oversized update closes the socket",
+    );
+    assert.equal(closed.code, 1009);
+  } finally {
+    await collab.close();
+  }
+});
+
+test("per-document image storage is capped", async () => {
+  const { client } = await registerUser(createClient(), "image-quota");
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Image quota document" },
+    })
+  ).body.document;
+
+  for (let index = 0; index < 50; index += 1) {
+    const uploaded = await client.request(`/api/documents/${document.id}/images`, {
+      method: "POST",
+      rawBody: TINY_PNG,
+      headers: { "Content-Type": "image/png" },
+    });
+    assert.equal(uploaded.status, 201);
+  }
+
+  const overLimit = await client.request(`/api/documents/${document.id}/images`, {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(overLimit.status, 413);
+  assert.match(overLimit.body.error, /image storage limit/i);
 });

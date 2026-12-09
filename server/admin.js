@@ -167,6 +167,9 @@ adminRouter.patch("/users/:id", async (req, res) => {
     revokeSessions(target.id);
     closeUserConnections(target.id, "Account disabled");
   }
+  if (hasAdmin && !body.isAdmin) {
+    closeUserConnections(target.id, "Administrator access removed", 4403);
+  }
   if (credentials) {
     revokeSessions(target.id, isSelf ? req.sessionToken : null);
     if (!isSelf) closeUserConnections(target.id, "Password changed");

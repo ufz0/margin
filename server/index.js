@@ -6,19 +6,73 @@ import express from "express";
 import { adminRouter } from "./admin.js";
 import { attachUser, authRouter } from "./auth.js";
 import { attachCollab, closeCollab } from "./collab.js";
-import { DATA_DIR, DIST_DIR, HOST, PORT } from "./config.js";
+import { DATA_DIR, DIST_DIR, HOST, IS_PRODUCTION, PORT, TRUST_PROXY } from "./config.js";
 import { closeDb, getDb } from "./db.js";
 import { HttpError } from "./errors.js";
 import { eventsRouter } from "./events.js";
 import { workspaceRouter } from "./workspace.js";
 
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https: http:",
+  "media-src 'self' data: blob: https: http:",
+  "font-src 'self' data:",
+  "connect-src 'self' ws: wss:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function requestOriginAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin && req.headers["sec-fetch-site"] === "cross-site") return false;
+  if (!origin) return true;
+
+  try {
+    const url = new URL(origin);
+    const hosts = [req.headers.host, req.headers["x-forwarded-host"]].filter(Boolean);
+    return hosts.includes(url.host);
+  } catch {
+    return false;
+  }
+}
+
 const app = express();
 app.disable("x-powered-by");
+if (TRUST_PROXY) app.set("trust proxy", true);
 app.use(express.json({ limit: "2mb" }));
 app.use(cookieParser());
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (IS_PRODUCTION) res.setHeader("Content-Security-Policy", CSP);
+  if (req.secure) {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
   next();
+});
+
+// API responses can contain workspace data; never let a proxy or browser cache them.
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
+// Reject cross-origin state changes even if a deployment relaxes SameSite.
+app.use("/api", (req, res, next) => {
+  if (SAFE_METHODS.has(req.method) || requestOriginAllowed(req)) {
+    next();
+    return;
+  }
+  res.status(403).json({ error: "Cross-origin request blocked." });
 });
 
 app.get("/api/health", (_req, res) => {

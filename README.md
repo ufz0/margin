@@ -112,6 +112,28 @@ Copy `.env.example` to `.env` if you want to change the defaults. The server rea
 | `HOST`          | `0.0.0.0` | Bind address                                      |
 | `DATA_DIR`      | `.data` | SQLite database and Yjs document state              |
 | `COOKIE_SECURE` | `false` | Set the `Secure` cookie flag when serving over HTTPS |
+| `TRUST_PROXY`   | `false` | Trust `X-Forwarded-*` headers from a reverse proxy   |
+
+Set `TRUST_PROXY=true` when running behind the included nginx proxy (Docker Compose does this
+automatically). Only enable it when the API itself is not directly reachable, so clients cannot
+spoof their forwarded address.
+
+## Security
+
+- Session cookies are `HttpOnly` and `SameSite=Lax`; passwords are hashed with scrypt and a
+  per-user salt. Set `COOKIE_SECURE=true` behind HTTPS.
+- Login and registration are rate limited, and unknown usernames are checked against a dummy hash
+  so response timing does not confirm whether an account exists.
+- Websocket upgrades are restricted to the same origin, and live collaboration sockets close
+  immediately on logout or admin demotion and within 30 seconds of session expiry.
+- Presence identity is rewritten server-side from the authenticated session, so collaborators
+  cannot impersonate another account or inject CSS through presence colors.
+- Production responses include a Content Security Policy, frame denial, referrer and permissions
+  policies. HSTS is sent when the request arrives over HTTPS.
+- Image storage is capped per document and per account, and collaboration messages and document
+  state have size limits to keep a single account from exhausting server storage.
+- A folder owner cannot move or re-share a folder that contains documents owned by someone else;
+  only an administrator can change its effective access.
 
 ## Tests
 

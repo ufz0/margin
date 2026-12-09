@@ -4,11 +4,44 @@ import { COOKIE_SECURE } from "./config.js";
 import { getDb, getSelfSignupEnabled, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
+import { createFailureLimiter } from "./rateLimit.js";
 
 export const SESSION_COOKIE = "margin_session";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const MAX_LOGIN_USERNAME_LENGTH = 64;
+const MAX_LOGIN_PASSWORD_LENGTH = 128;
+const loginFailures = createFailureLimiter({
+  limit: 10,
+  windowMs: 15 * 60 * 1000,
+});
+const loginAttempts = createFailureLimiter({
+  limit: 120,
+  windowMs: 60 * 1000,
+});
+const registrationAttempts = createFailureLimiter({
+  limit: 100,
+  windowMs: 10 * 60 * 1000,
+});
+// Generated at startup so the first probe for an unknown username does not
+// stand out as slower than later ones.
+const dummyCredentials = await hashPassword(
+  "margin-dummy-password-for-timing-equalization",
+);
+
+function clientAddress(req) {
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
+
+async function getDummyCredentials() {
+  return dummyCredentials;
+}
+
+function loginFailureKey(req, username) {
+  const address = clientAddress(req);
+  return `${address}:${username.trim().toLowerCase()}`;
+}
 const USER_COLORS = [
   "#b55432",
   "#4f7a5a",
@@ -19,11 +52,11 @@ const USER_COLORS = [
   "#3f7f8c",
 ];
 
-function cookieOptions() {
+function cookieOptions(secure = COOKIE_SECURE) {
   return {
     httpOnly: true,
     sameSite: "lax",
-    secure: COOKIE_SECURE,
+    secure,
     path: "/",
   };
 }
@@ -95,15 +128,15 @@ export function deleteSession(token) {
   getDb().prepare("DELETE FROM sessions WHERE token = ?").run(token);
 }
 
-function setSessionCookie(res, token) {
+function setSessionCookie(res, token, secure = COOKIE_SECURE) {
   res.cookie(SESSION_COOKIE, token, {
-    ...cookieOptions(),
+    ...cookieOptions(secure),
     maxAge: SESSION_TTL_MS,
   });
 }
 
-function clearSessionCookie(res) {
-  res.clearCookie(SESSION_COOKIE, cookieOptions());
+function clearSessionCookie(res, secure = COOKIE_SECURE) {
+  res.clearCookie(SESSION_COOKIE, cookieOptions(secure));
 }
 
 export function attachUser(req, _res, next) {
@@ -140,7 +173,8 @@ export function requireAdmin(req, res, next) {
 
 export function authenticateUpgrade(request) {
   const token = parseCookieHeader(request.headers?.cookie)[SESSION_COOKIE];
-  return getUserForSession(token);
+  const user = getUserForSession(token);
+  return user ? { user, token } : null;
 }
 
 export function validateUsername(value) {
@@ -182,8 +216,23 @@ authRouter.get("/config", (_req, res) => {
 authRouter.post("/register", async (req, res) => {
   const username = validateUsername(req.body?.username);
   const password = validateNewPassword(req.body?.password);
-  const { salt, hash } = await hashPassword(password);
+  const address = clientAddress(req);
+  if (registrationAttempts.isBlocked(address)) {
+    throw new HttpError(429, "Too many sign-up attempts. Try again later.");
+  }
+  registrationAttempts.recordFailure(address);
+
   const db = getDb();
+  const { count: existingUsers } = db
+    .prepare("SELECT COUNT(*) AS count FROM users")
+    .get();
+
+  // Refuse closed sign-ups before spending scrypt CPU on the password.
+  if (existingUsers > 0 && !getSelfSignupEnabled(db)) {
+    throw new HttpError(403, "Self sign-up is disabled. Ask an admin to create your account.");
+  }
+
+  const { salt, hash } = await hashPassword(password);
   const user = {
     id: randomUUID(),
     username,
@@ -231,15 +280,37 @@ authRouter.post("/register", async (req, res) => {
     throw error;
   }
 
-  setSessionCookie(res, createSession(user.id));
+  setSessionCookie(res, createSession(user.id), req.secure);
   res.status(201).json({ user });
 });
 
 authRouter.post("/login", async (req, res) => {
   const rawUsername = req.body?.username;
   const password = req.body?.password;
-  if (typeof rawUsername !== "string" || rawUsername.trim() === "" || typeof password !== "string") {
+  if (
+    typeof rawUsername !== "string" ||
+    rawUsername.trim() === "" ||
+    rawUsername.trim().length > MAX_LOGIN_USERNAME_LENGTH ||
+    typeof password !== "string" ||
+    password.length > MAX_LOGIN_PASSWORD_LENGTH
+  ) {
     throw new HttpError(400, "Enter your username and password.");
+  }
+
+  const failureKey = loginFailureKey(req, rawUsername);
+  const address = clientAddress(req);
+  if (loginAttempts.isBlocked(address)) {
+    throw new HttpError(
+      429,
+      "Too many sign-in attempts. Wait a few minutes and try again.",
+    );
+  }
+  loginAttempts.recordFailure(address);
+  if (loginFailures.isBlocked(failureKey)) {
+    throw new HttpError(
+      429,
+      "Too many sign-in attempts. Wait a few minutes and try again.",
+    );
   }
 
   const row = getDb()
@@ -249,21 +320,40 @@ authRouter.post("/login", async (req, res) => {
     )
     .get(rawUsername.trim().toLowerCase());
 
-  if (!row || !(await verifyPassword(password, row.password_salt, row.password_hash))) {
+  // Verify against a dummy hash for unknown accounts so response timing does
+  // not reveal whether a username exists.
+  const credentials = row ?? (await getDummyCredentials());
+  const passwordValid = await verifyPassword(
+    password,
+    credentials.password_salt ?? credentials.salt,
+    credentials.password_hash ?? credentials.hash,
+  );
+
+  if (!row || !passwordValid) {
+    loginFailures.recordFailure(failureKey);
     throw new HttpError(401, "Incorrect username or password.");
   }
   if (row.is_disabled) {
+    loginFailures.recordFailure(failureKey);
     throw new HttpError(403, "This account has been disabled. Ask an administrator for help.");
   }
 
+  loginFailures.clear(failureKey);
   const user = toUser(row);
-  setSessionCookie(res, createSession(user.id));
+  setSessionCookie(res, createSession(user.id), req.secure);
   res.json({ user });
 });
 
-authRouter.post("/logout", requireAuth, (req, res) => {
+authRouter.post("/logout", requireAuth, async (req, res) => {
   deleteSession(req.sessionToken);
-  clearSessionCookie(res);
+  clearSessionCookie(res, req.secure);
+  try {
+    // Imported lazily to avoid a module cycle between auth and collaboration.
+    const { closeSessionConnections } = await import("./collab.js");
+    closeSessionConnections(req.sessionToken, "Signed out");
+  } catch (error) {
+    console.error(`[auth] Could not close collaboration sockets: ${error.message}`);
+  }
   res.status(204).end();
 });
 
