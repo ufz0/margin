@@ -1,35 +1,14 @@
-# Version control and CI metadata.
-.git
-.github
-.gitignore
-
-# Runtime data and secrets must never enter the build context.
-env
-.env
-.env.*
-config
-data
-downloads
-secrets
-*.wvd
-*.pem
-*.key
-
-# Build output and local tooling.
-dist
-build
 node_modules
+dist
+.data
+.tmp
+.git
+.gitignore
+.env
+tests
+docs
 test-results
 playwright-report
-playwright.config.js
-tests
-coverage
-coverage.*
+blob-report
 *.log
-*.tmp
-
-# Documentation and local OS files.
-docs
-.vscode
-.idea
 .DS_Store

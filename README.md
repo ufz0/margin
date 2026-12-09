@@ -75,64 +75,29 @@ Documents shared with a public link open read-only at `/s/doc/<id>`:
 
 ## Docker
 
-One Compose project, one service named `margin`. The Node server serves the built client, the API
-and the WebSocket endpoint itself, so there is no separate front-door service.
+The included Compose setup runs two services: a production frontend served by nginx and the
+Express API/WebSocket server behind it. nginx proxies `/api` and `/collab` to the backend, so the
+whole app is available through one port (3005 by default). The SQLite database, Yjs document state
+and uploaded images live in the named `margin-data` volume.
 
 ```bash
 ./setup.sh
 ```
 
-`setup.sh` works from any directory. It checks for Docker, Compose and curl, creates the state
-directory, rebuilds the image with `docker compose build --pull --no-cache`, force-recreates the
-container, waits up to 60 seconds for the health endpoint, and then prints the URL, data paths and
-the log and stop commands. On failure it prints `docker compose ps` and recent logs.
+`setup.sh` always rebuilds both images with `docker compose build --no-cache`. If the services are
+already running, it recreates the containers from the fresh images; otherwise it starts them. It
+waits until both `/api/health` and the frontend HTML are reachable before returning, then prints
+the service status.
 
-The container runs as the host user's UID/GID so bind-mounted state stays editable, drops all
-capabilities, and rotates logs at 10 MB × 3 files.
-
-### Where state lives
-
-Everything is bind-mounted under the repository, and none of it is committed:
-
-| Path | Contents |
-| --- | --- |
-| `data/` | SQLite database (`margin.db`), Yjs document state under `docs/`, uploaded images under `images/` |
-
-`./setup.sh` creates `data/`. State survives rebuilds, container removal and host reboots. If you
-are switching from an older named volume, copy it in once before the first run:
+To use a different frontend host port, set `MARGIN_PORT` in `.env` (for example
+`MARGIN_PORT=8080`). `COOKIE_SECURE=true` should be set when running behind HTTPS.
 
 ```bash
-mkdir -p data
-docker run --rm -v margin-data:/old -v "$PWD/data:/new" alpine sh -c 'cp -a /old/. /new/.'
+docker compose logs -f frontend  # follow frontend logs
+docker compose logs -f margin    # follow API/WebSocket logs
+docker compose down              # stop the containers, keep data
+docker compose down -v           # stop and delete the data volume
 ```
-
-### Environment overrides
-
-Copy `.env.example` to `.env`, or export the values in your shell. `setup.sh` supplies the defaults
-below, so nothing is required.
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `MARGIN_PORT` | `3005` | Host port |
-| `MARGIN_BIND` | `0.0.0.0` | Host bind address for the published port |
-| `MARGIN_UID` / `MARGIN_GID` | host user | User the container runs as, so bind-mounted files stay writable |
-| `TZ` | `UTC` | Container timezone |
-| `COOKIE_SECURE` | `false` | `Secure` cookie flag; set `true` when serving over HTTPS |
-| `TRUST_PROXY` | `false` | Trust `X-Forwarded-*` headers from a reverse proxy |
-
-Health endpoint: `http://127.0.0.1:3005/api/health`.
-
-```bash
-docker compose logs -f margin   # follow logs
-docker compose down              # stop; state stays in data/
-```
-
-### Exposure
-
-The default mapping publishes on `0.0.0.0`, so anything on the network can reach the app, including
-the sign-in page. Margin has no reverse proxy in front of it, so set `MARGIN_BIND=127.0.0.1` if the
-service should only be reachable from the host, and put a proxy with TLS in front when it should be
-reachable from outside.
 
 ## Production without Docker
 
@@ -155,9 +120,9 @@ Copy `.env.example` to `.env` if you want to change the defaults. The server rea
 | `COOKIE_SECURE` | `false` | Set the `Secure` cookie flag when serving over HTTPS |
 | `TRUST_PROXY`   | `false` | Trust `X-Forwarded-*` headers from a reverse proxy   |
 
-Set `TRUST_PROXY=true` only when the app is reached through a trusted reverse proxy. The included
-Compose setup publishes the container directly, so it leaves this off; enabling it lets clients spoof
-their forwarded address.
+Set `TRUST_PROXY=true` when running behind the included nginx proxy (Docker Compose does this
+automatically). Only enable it when the API itself is not directly reachable, so clients cannot
+spoof their forwarded address.
 
 ## Security
 
