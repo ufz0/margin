@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -177,6 +178,44 @@ function createClient() {
       return { status: response.status, body: parsed, headers: response.headers };
     },
   };
+}
+
+/**
+ * Sends a request with an explicit Host header, which fetch cannot do. Needed to
+ * see how the app behaves behind a proxy that forwards a different host.
+ */
+function proxiedRequest(pathname, { body, host, forwardedHost, origin, cookie }) {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: new URL(baseUrl).port,
+        path: pathname,
+        method: "POST",
+        // Without this, node fills Host from the connection instead of the
+        // header the proxy would have forwarded.
+        setHost: false,
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(payload),
+          Host: host,
+          Origin: origin,
+          ...(forwardedHost ? { "X-Forwarded-Host": forwardedHost } : {}),
+          ...(cookie ? { Cookie: cookie } : {}),
+        },
+      },
+      (response) => {
+        let text = "";
+        response.on("data", (chunk) => {
+          text += chunk;
+        });
+        response.on("end", () => resolve({ status: response.statusCode, body: text }));
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
 }
 
 function assertUserShape(user) {
@@ -1930,6 +1969,31 @@ test("security headers and cross-origin writes are enforced", async () => {
       ? secureLogin.headers.getSetCookie()
       : [secureLogin.headers.get("set-cookie")];
   assert.ok(cookies.some((cookie) => /;\s*Secure/i.test(cookie)));
+});
+
+test("the origin check accepts a proxied write only when the proxy reports the public host", async () => {
+  const { client } = await registerUser(createClient(), "proxy-origin");
+  const port = new URL(baseUrl).port;
+
+  // nginx forwards Host as $host, which drops the public port, so the Origin a
+  // browser sends can no longer be matched. This is the request that produced
+  // "Cross-origin request blocked." when registering.
+  const strippedPort = await proxiedRequest("/api/documents", {
+    body: { title: "Lost port" },
+    cookie: client.jar.header(),
+    host: "proxy.internal",
+    origin: `http://proxy.internal:${port}`,
+  });
+  assert.equal(strippedPort.status, 403);
+
+  const reportedHost = await proxiedRequest("/api/documents", {
+    body: { title: "Reported host" },
+    cookie: client.jar.header(),
+    host: "proxy.internal",
+    forwardedHost: `proxy.internal:${port}`,
+    origin: `http://proxy.internal:${port}`,
+  });
+  assert.equal(reportedHost.status, 201);
 });
 
 test("repeated login failures are rate limited", async () => {

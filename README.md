@@ -142,6 +142,9 @@ spoof their forwarded address.
   reset, or account removal, and re-validates the session on every heartbeat.
 - Presence identity is rewritten server-side from the authenticated session, so collaborators
   cannot impersonate another account or inject CSS through presence colors.
+- The same-origin check compares the request Origin with the host the request was made to, so a
+  proxy has to report the host the browser used. The included nginx forwards `X-Forwarded-Host`
+  with the port; `Host` alone drops it, which would make every proxied write look cross-origin.
 - Production responses include a Content Security Policy, frame denial, referrer and permissions
   policies. HSTS is sent when the request arrives over HTTPS.
 - Image storage is capped per document and per account, and collaboration messages and document
