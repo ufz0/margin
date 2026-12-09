@@ -1,34 +1,55 @@
+# Margin is one application in one Compose project. The Node server serves the
+# built client, the API and the WebSocket endpoint itself, so there is no
+# separate front-door service.
+name: margin
+
 services:
   margin:
     build:
       context: .
       dockerfile: Dockerfile
-    image: margin:local
+    image: margin:latest
+    container_name: margin
     restart: unless-stopped
     init: true
+    user: "${MARGIN_UID:-1000}:${MARGIN_GID:-1000}"
+
     environment:
+      TZ: "${TZ:-UTC}"
       NODE_ENV: production
       HOST: 0.0.0.0
+      # In-container port. It must match the container side of the mapping below.
       PORT: "3005"
       DATA_DIR: /data
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
-      TRUST_PROXY: "true"
-    expose:
-      - "3005"
-    volumes:
-      - margin-data:/data
+      # Only enable when the app is reached through a trusted reverse proxy,
+      # so clients cannot spoof their forwarded address.
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
 
-  frontend:
-    build:
-      context: .
-      dockerfile: Dockerfile.frontend
-    image: margin-frontend:local
-    restart: unless-stopped
-    depends_on:
-      margin:
-        condition: service_healthy
     ports:
-      - "${MARGIN_PORT:-3005}:80"
+      # 0.0.0.0 is the homelab default. Use MARGIN_BIND=127.0.0.1 when the app
+      # should only be reachable from the host.
+      - "${MARGIN_BIND:-0.0.0.0}:${MARGIN_PORT:-3005}:3005"
 
-volumes:
-  margin-data:
+    volumes:
+      # Application state stays under the repository, not in an anonymous volume.
+      - ./data:/data
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3005/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    security_opt:
+      - no-new-privileges:true
+
+    cap_drop:
+      - ALL

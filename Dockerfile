@@ -1,16 +1,23 @@
 # syntax=docker/dockerfile:1
 
+# Multi-stage build. The client toolchain stays in the builder stage; the runtime
+# stage gets production dependencies, the built client, and the API server.
+#
+# The app uses Node's built-in node:sqlite, so the runtime stage needs no build
+# tools and no native modules.
+
 FROM node:26-bookworm-slim AS build
 
-WORKDIR /app
+WORKDIR /src
 
+# Dependency manifests first, so dependency layers are cached independently from
+# application source changes.
 COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY index.html vite.config.js ./
 COPY client ./client
 COPY public ./public
-COPY server ./server
 
 RUN npm run build && test -f dist/index.html
 
@@ -21,22 +28,32 @@ ENV NODE_ENV=production \
     PORT=3005 \
     DATA_DIR=/data
 
+# curl is used by the healthcheck; nothing else is installed here.
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
+# Production dependencies only: the client build tooling stays in the builder.
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-COPY --from=build /app/dist ./dist
+COPY --from=build /src/dist ./dist
 COPY server ./server
 
-RUN test -f /app/dist/index.html && mkdir -p /data && chown -R node:node /app /data
+# The state directory is a bind mount from the repository, so it must be writable
+# by the host UID that Compose passes through.
+RUN test -f /app/dist/index.html \
+    && mkdir -p /data \
+    && chown -R node:node /app /data
 
 USER node
 
 EXPOSE 3005
-VOLUME ["/data"]
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3005) + '/').then((response) => { const type = response.headers.get('content-type') || ''; process.exit(response.ok && type.includes('text/html') ? 0 : 1); }).catch(() => process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PORT}/api/health" || exit 1
 
 CMD ["node", "server/index.js"]

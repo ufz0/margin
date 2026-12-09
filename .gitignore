@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# Runtime state created by ./setup.sh; never commit it.
+data/
 .data/
 .tmp/
 test-results/
