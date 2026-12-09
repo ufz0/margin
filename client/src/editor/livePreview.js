@@ -118,15 +118,16 @@ class RuleWidget extends WidgetType {
 }
 
 class TaskWidget extends WidgetType {
-  constructor(from, to, checked) {
+  constructor(from, to, checked, interactive = true) {
     super();
     this.from = from;
     this.to = to;
     this.checked = checked;
+    this.interactive = interactive;
   }
 
   eq(other) {
-    return other.checked === this.checked;
+    return other.checked === this.checked && other.interactive === this.interactive;
   }
 
   toDOM(view) {
@@ -134,6 +135,11 @@ class TaskWidget extends WidgetType {
     box.type = "checkbox";
     box.className = "cm-md-task-box";
     box.checked = this.checked;
+    if (!this.interactive) {
+      box.disabled = true;
+      box.setAttribute("aria-label", this.checked ? "Completed task" : "Incomplete task");
+      return box;
+    }
     box.setAttribute("aria-label", this.checked ? "Mark task incomplete" : "Mark task complete");
     box.addEventListener("mousedown", (event) => {
       event.preventDefault();
@@ -155,29 +161,36 @@ class TaskWidget extends WidgetType {
   }
 
   ignoreEvent() {
-    return false;
+    return !this.interactive;
   }
 }
 
 class TableWidget extends WidgetType {
-  constructor(source, from) {
+  constructor(source, from, interactive = true) {
     super();
     this.source = source;
     this.from = from;
+    this.interactive = interactive;
   }
 
   eq(other) {
-    return other.source === this.source && other.from === this.from;
+    return (
+      other.source === this.source &&
+      other.from === this.from &&
+      other.interactive === this.interactive
+    );
   }
 
   toDOM(view) {
     const { header, align, rows } = parseTable(this.source);
     const wrap = document.createElement("div");
     wrap.className = "cm-md-table-widget";
-    wrap.tabIndex = 0;
-    wrap.setAttribute("role", "button");
-    wrap.setAttribute("aria-label", "Rendered table. Click to edit the markdown.");
-    wrap.title = "Click to edit this table";
+    if (this.interactive) {
+      wrap.tabIndex = 0;
+      wrap.setAttribute("role", "button");
+      wrap.setAttribute("aria-label", "Rendered table. Click to edit the markdown.");
+      wrap.title = "Click to edit this table";
+    }
 
     const table = document.createElement("table");
     const thead = document.createElement("thead");
@@ -212,35 +225,42 @@ class TableWidget extends WidgetType {
       view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
       view.focus();
     };
-    wrap.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-      edit();
-    });
-    wrap.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
+    if (this.interactive) {
+      wrap.addEventListener("mousedown", (event) => {
         event.preventDefault();
         edit();
-      }
-    });
+      });
+      wrap.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          edit();
+        }
+      });
+    }
 
     return wrap;
   }
 
   ignoreEvent() {
-    return false;
+    return !this.interactive;
   }
 }
 
 class ImageWidget extends WidgetType {
-  constructor(source, alt, from) {
+  constructor(source, alt, from, interactive = true) {
     super();
     this.source = source;
     this.alt = alt;
     this.from = from;
+    this.interactive = interactive;
   }
 
   eq(other) {
-    return other.source === this.source && other.alt === this.alt;
+    return (
+      other.source === this.source &&
+      other.alt === this.alt &&
+      other.interactive === this.interactive
+    );
   }
 
   toDOM(view) {
@@ -250,27 +270,30 @@ class ImageWidget extends WidgetType {
     img.alt = this.alt;
     img.loading = "lazy";
     img.title = this.alt || "Image";
-    img.addEventListener("mousedown", (event) => {
-      event.preventDefault();
-      view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
-      view.focus();
-    });
-    img.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
+    if (this.interactive) {
+      img.addEventListener("mousedown", (event) => {
+        event.preventDefault();
         view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
         view.focus();
-      }
-    });
+      });
+      img.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
+          view.focus();
+        }
+      });
+    }
     return img;
   }
 
   ignoreEvent() {
-    return false;
+    return !this.interactive;
   }
 }
 
 function buildDecorations(state, focused) {
   const activeLines = focused ? activeLineSet(state) : new Set();
+  const interactive = state.field(liveInteractive, false)?.interactive !== false;
   const ranges = [];
   const lineClasses = new Map();
   let revealed = [];
@@ -404,7 +427,7 @@ function buildDecorations(state, focused) {
         if (!match) return true;
         ranges.push(
           Decoration.replace({
-            widget: new ImageWidget(match[2], match[1], node.from),
+            widget: new ImageWidget(match[2], match[1], node.from, interactive),
           }).range(node.from, node.to),
         );
         return false;
@@ -432,7 +455,7 @@ function buildDecorations(state, focused) {
         } else {
           ranges.push(
             Decoration.replace({
-              widget: new TaskWidget(node.from, node.to, checked),
+              widget: new TaskWidget(node.from, node.to, checked, interactive),
             }).range(node.from, node.to),
           );
         }
@@ -484,7 +507,7 @@ function buildDecorations(state, focused) {
         ranges.push(
           Decoration.replace({
             block: true,
-            widget: new TableWidget(state.doc.sliceString(node.from, node.to), from),
+            widget: new TableWidget(state.doc.sliceString(node.from, node.to), from, interactive),
           }).range(from, to),
         );
         return false;
@@ -507,6 +530,15 @@ function buildDecorations(state, focused) {
 }
 
 const liveFocus = StateEffect.define();
+
+const liveInteractive = StateField.define({
+  create() {
+    return { interactive: true };
+  },
+  update(value) {
+    return value;
+  },
+});
 
 const liveState = StateField.define({
   create(state) {
@@ -540,6 +572,10 @@ const focusWatcher = ViewPlugin.fromClass(
   },
 );
 
-export function liveMarkdown() {
-  return [liveState, focusWatcher];
+export function liveMarkdown({ interactive = true } = {}) {
+  return [
+    liveInteractive.init(() => ({ interactive })),
+    liveState,
+    ...(interactive ? [focusWatcher] : []),
+  ];
 }

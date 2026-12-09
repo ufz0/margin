@@ -6,6 +6,7 @@ import AdminSettings from "./pages/AdminSettings.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import EmptyState from "./components/EmptyState.jsx";
 import EditorPane from "./editor/EditorPane.jsx";
+import PublicDocumentPage, { publicDocumentId } from "./pages/PublicDocumentPage.jsx";
 import { LogoMark } from "./components/Icons.jsx";
 
 const MOBILE_BREAKPOINT = "(max-width: 900px)";
@@ -42,8 +43,9 @@ export default function App() {
   });
   const [activeId, setActiveId] = useState(docIdFromHash);
   const autoOpened = useRef(false);
+  const publicId = publicDocumentId();
 
-  const workspace = useWorkspace(Boolean(user));
+  const workspace = useWorkspace(Boolean(user) && !publicId);
   const { tree, loading: treeLoading } = workspace;
 
   useEffect(() => {
@@ -183,6 +185,16 @@ export default function App() {
   useEffect(() => {
     if (!user?.isAdmin) setAdminOpen(false);
   }, [user]);
+
+  if (publicId) {
+    return (
+      <PublicDocumentPage
+        documentId={publicId}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
 
   if (authLoading) {
     return (

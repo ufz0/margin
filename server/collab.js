@@ -412,6 +412,19 @@ function setupConnection(ws, documentId, user, token) {
     });
 }
 
+/** Returns the freshest text for an open document, or null when no room exists. */
+export async function readLiveDocumentText(documentId) {
+  const room = rooms.get(documentId);
+  if (!room) return null;
+  try {
+    await room.ready;
+  } catch {
+    return null;
+  }
+  if (room.deleted || room.closing) return null;
+  return room.doc.getText("content").toString();
+}
+
 export async function deleteDocumentState(documentId) {
   const room = rooms.get(documentId);
   if (room) {

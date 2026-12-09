@@ -2275,3 +2275,101 @@ test("per-document image storage is capped", async () => {
   assert.equal(overLimit.status, 413);
   assert.match(overLimit.body.error, /image storage limit/i);
 });
+
+test("owners control public sharing and public routes respect the toggle", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "share-owner");
+  const { client: guestClient } = await registerUser(createClient(), "share-guest");
+  const content = "# Public notes\n\nAnyone can read this document.\n";
+  const document = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Public notes", content },
+    })
+  ).body.document;
+
+  assert.equal(
+    (await guestClient.request(`/api/documents/${document.id}/share`)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await guestClient.request(`/api/documents/${document.id}/share`, {
+        method: "PATCH",
+        body: { enabled: true },
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await adminSession.client.request(`/api/documents/${document.id}/share`, {
+        method: "PATCH",
+        body: { enabled: true },
+      })
+    ).status,
+    403,
+    "administrators who do not own the document cannot share it",
+  );
+
+  const initial = await ownerClient.request(`/api/documents/${document.id}/share`);
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.share.enabled, false);
+  assert.equal(initial.body.share.url, `/s/doc/${document.id}`);
+
+  const invalid = await ownerClient.request(`/api/documents/${document.id}/share`, {
+    method: "PATCH",
+    body: { enabled: "yes" },
+  });
+  assert.equal(invalid.status, 400);
+
+  const publicBefore = await fetch(`${baseUrl}/api/public/documents/${document.id}`);
+  assert.equal(publicBefore.status, 404);
+
+  const enabled = await ownerClient.request(`/api/documents/${document.id}/share`, {
+    method: "PATCH",
+    body: { enabled: true },
+  });
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.body.share.enabled, true);
+
+  const published = await fetch(`${baseUrl}/api/public/documents/${document.id}`);
+  assert.equal(published.status, 200);
+  const publishedBody = await published.json();
+  assert.equal(publishedBody.document.title, "Public notes");
+  assert.equal(publishedBody.document.id, document.id);
+  assert.equal(publishedBody.content, content);
+  assert.equal("createdBy" in publishedBody.document, false);
+
+  const publicPage = await fetch(`${baseUrl}/s/doc/${document.id}`);
+  assert.equal(publicPage.status, 200);
+  assert.match(publicPage.headers.get("content-type"), /^text\/html/);
+  assert.match(await publicPage.text(), /<div id="root"><\/div>/);
+
+  const uploaded = await ownerClient.request(
+    `/api/documents/${document.id}/images`,
+    {
+      method: "POST",
+      rawBody: TINY_PNG,
+      headers: { "Content-Type": "image/png" },
+    },
+  );
+  assert.equal(uploaded.status, 201);
+  const publicImage = await fetch(`${baseUrl}${uploaded.body.image.url}`);
+  assert.equal(publicImage.status, 200);
+
+  const disabled = await ownerClient.request(`/api/documents/${document.id}/share`, {
+    method: "PATCH",
+    body: { enabled: false },
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.body.share.enabled, false);
+
+  assert.equal(
+    (await fetch(`${baseUrl}/api/public/documents/${document.id}`)).status,
+    404,
+  );
+  assert.equal(
+    (await fetch(`${baseUrl}${uploaded.body.image.url}`)).status,
+    404,
+  );
+});

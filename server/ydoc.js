@@ -55,3 +55,16 @@ export async function writeTextDocumentState(documentId, text) {
     doc.destroy();
   }
 }
+
+/** Reads a document's Markdown from its persisted Yjs state. */
+export async function readDocumentText(documentId) {
+  const state = await readDocumentState(documentId);
+  if (!state) return "";
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, state);
+    return doc.getText("content").toString();
+  } finally {
+    doc.destroy();
+  }
+}

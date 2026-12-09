@@ -299,6 +299,75 @@ test.describe("workspace tree", () => {
     }
   });
 
+  test("shares a document through a public read-only link and revokes it", async ({
+    page,
+    browser,
+  }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_share_");
+    const title = uniqueName("Shared note ");
+    const body = "This paragraph is visible through the public link.";
+
+    await register(page, username);
+    await createDocument(page, title);
+    await typeEditorLines(page, [body]);
+    await expect(page.locator(".editor-host .cm-content")).toContainText(body);
+
+    await page.getByRole("button", { name: "Share", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Share document" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText("Public link is off")).toBeVisible();
+
+    await dialog.getByRole("button", { name: "Create link" }).click();
+    await expect(dialog.getByText("Public link is on")).toBeVisible();
+    const publicUrl = await dialog.getByLabel("Public link").inputValue();
+    expect(publicUrl).toMatch(/\/s\/doc\/[0-9a-f-]+$/);
+    const documentId = publicUrl.split("/s/doc/")[1];
+
+    const publicContext = await browser.newContext();
+    const publicPage = await publicContext.newPage();
+    try {
+      await publicPage.goto(publicUrl);
+      await expect(publicPage.locator(".public-page")).toBeVisible();
+      await expect(publicPage.locator(".public-doc-title")).toHaveText(title);
+      await expect(publicPage.locator(".public-editor .cm-content")).toContainText(body);
+      await expect(publicPage.locator(".public-editor .cm-content")).toHaveAttribute(
+        "contenteditable",
+        "false",
+      );
+      await expect(
+        publicPage.getByRole("button", { name: "Share", exact: true }),
+      ).toHaveCount(0);
+
+      // A signed-in non-owner can open the workspace document but cannot share it.
+      const guestContext = await browser.newContext();
+      const guestPage = await guestContext.newPage();
+      try {
+        await register(guestPage, uniqueName("e2e_share_guest_"));
+        await guestPage.goto(`/#/doc/${documentId}`);
+        await expect(guestPage.locator(".doc-title")).toHaveValue(title);
+        await expect(
+          guestPage.getByRole("button", { name: "Share", exact: true }),
+        ).toHaveCount(0);
+      } finally {
+        await guestContext.close();
+      }
+
+      await dialog.getByRole("button", { name: "Stop sharing" }).click();
+      await expect(dialog.getByText("Public link is off")).toBeVisible();
+      await dialog.getByRole("button", { name: "Done" }).click();
+      await expect(dialog).toBeHidden();
+
+      await publicPage.reload();
+      await expect(publicPage.locator(".public-error-card")).toBeVisible();
+      await expect(publicPage.locator(".public-error-card")).toContainText(
+        "This link isn't available",
+      );
+    } finally {
+      await publicContext.close();
+    }
+  });
+
   test("creates, renames, moves and deletes folders and documents", async ({ page }) => {
     test.setTimeout(90_000);
     const username = uniqueName("e2e_tree_");

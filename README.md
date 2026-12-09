@@ -19,6 +19,8 @@ show exactly who is writing where.
 - **Document access** — choose “everyone with folder access” or “only people I choose” and pick the
   people while creating a document, then adjust invitations from the access control in the top
   right.
+- **Public sharing** — the owner can publish a read-only `/s/doc/<id>` link that works without an
+  account. Only the owner can create or revoke it.
 - **Markdown download** — save the current document as a `.md` file from the top bar.
 - **Markdown import** — drag `.md` files from your computer onto the sidebar to import them as
   documents; drop one on a folder to file it there.
@@ -66,6 +68,10 @@ The sign-in screen is at [`docs/screenshot-auth.png`](docs/screenshot-auth.png),
 [`docs/screenshot-mobile.png`](docs/screenshot-mobile.png). A longer rendered document with lists,
 tasks and code is at [`docs/screenshot-markdown.png`](docs/screenshot-markdown.png), and the rendered
 table view is at [`docs/screenshot-table.png`](docs/screenshot-table.png).
+
+Documents shared with a public link open read-only at `/s/doc/<id>`:
+
+![Public read-only view](docs/screenshot-public.png)
 
 ## Docker
 

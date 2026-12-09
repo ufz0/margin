@@ -51,6 +51,7 @@ const SCHEMA = `
     folder_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
     created_by TEXT NOT NULL REFERENCES users(id),
     visibility TEXT NOT NULL DEFAULT 'inherit',
+    public_share INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -109,6 +110,11 @@ export function getDb() {
   if (!documentColumns.some((column) => column.name === "visibility")) {
     db.exec(
       "ALTER TABLE documents ADD COLUMN visibility TEXT NOT NULL DEFAULT 'workspace'",
+    );
+  }
+  if (!documentColumns.some((column) => column.name === "public_share")) {
+    db.exec(
+      "ALTER TABLE documents ADD COLUMN public_share INTEGER NOT NULL DEFAULT 0",
     );
   }
 

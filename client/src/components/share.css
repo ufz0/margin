@@ -1,0 +1,147 @@
+.share-dialog {
+  width: min(480px, calc(100vw - 32px));
+}
+
+.share-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 92px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.share-spin {
+  animation: share-spin 900ms linear infinite;
+}
+
+@keyframes share-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.share-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 18px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-subtle);
+}
+
+.share-status.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.share-status-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.share-status.is-on .share-status-icon {
+  color: var(--accent);
+}
+
+.share-status-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.share-status-title {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.share-status-hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.share-status .btn {
+  flex: none;
+}
+
+.share-stop {
+  color: var(--danger);
+}
+
+.share-link-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 16px;
+}
+
+.share-link-field > label {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.share-link-row {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.share-link-row .input {
+  flex: 1;
+  height: 38px;
+  min-width: 0;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+}
+
+.share-link-row .btn {
+  flex: none;
+  height: 38px;
+}
+
+.share-error {
+  margin-top: 14px;
+}
+
+@media (max-width: 520px) {
+  .share-status {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .share-status-copy {
+    flex-basis: calc(100% - 48px);
+  }
+
+  .share-status .btn {
+    width: 100%;
+  }
+
+  .share-link-row {
+    flex-direction: column;
+  }
+
+  .share-link-row .btn {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .share-spin {
+    animation: none;
+  }
+}

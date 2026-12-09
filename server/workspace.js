@@ -11,6 +11,7 @@ import {
   deleteDocumentState,
   pruneDocumentConnections,
   pruneFolderConnections,
+  readLiveDocumentText,
 } from "./collab.js";
 import { getDb, toDocument, toFolder, toUser } from "./db.js";
 import { HttpError } from "./errors.js";
@@ -22,7 +23,7 @@ import {
   openDocumentImage,
   saveDocumentImage,
 } from "./images.js";
-import { writeTextDocumentState } from "./ydoc.js";
+import { writeTextDocumentState, readDocumentText } from "./ydoc.js";
 
 const MAX_NAME_LENGTH = 80;
 const MAX_CONTENT_LENGTH = 1_000_000;
@@ -44,6 +45,21 @@ function folderRow(folderId) {
   return getDb()
     .prepare(`SELECT ${FOLDER_COLUMNS} FROM folders f WHERE f.id = ?`)
     .get(folderId);
+}
+
+function publicDocumentRow(documentId) {
+  return getDb()
+    .prepare(
+      "SELECT id, title, created_by, public_share, updated_at FROM documents WHERE id = ?",
+    )
+    .get(documentId);
+}
+
+function sharePayload(row) {
+  return {
+    enabled: Boolean(row.public_share),
+    url: `/s/doc/${row.id}`,
+  };
 }
 
 function accessibleDocumentRow(documentId, user, context = createAccessContext(user)) {
@@ -420,6 +436,26 @@ workspaceRouter.get("/tree", requireAuth, (req, res) => {
     });
 
   res.json({ folders, documents });
+});
+
+// Public shares are read-only and only exist while the owner keeps the flag on.
+workspaceRouter.get("/public/documents/:id", async (req, res) => {
+  const row = publicDocumentRow(req.params.id);
+  if (!row || !row.public_share) {
+    throw new HttpError(404, "Document not found.");
+  }
+
+  const content =
+    (await readLiveDocumentText(row.id).catch(() => null)) ??
+    (await readDocumentText(row.id));
+  res.json({
+    document: {
+      id: row.id,
+      title: row.title,
+      updatedAt: row.updated_at,
+    },
+    content,
+  });
 });
 
 workspaceRouter.post("/folders", requireAuth, (req, res) => {
@@ -799,6 +835,34 @@ workspaceRouter.get("/documents/:id", requireAuth, (req, res) => {
   res.json({ document: documentForResponse(row, req.user) });
 });
 
+workspaceRouter.get("/documents/:id/share", requireAuth, (req, res) => {
+  const row = accessibleDocumentRow(req.params.id, req.user);
+  if (!row) throw new HttpError(404, "Document not found.");
+  if (row.created_by !== req.user.id) {
+    throw new HttpError(403, "Only the owner can share this document.");
+  }
+  res.json({ share: sharePayload(row) });
+});
+
+workspaceRouter.patch("/documents/:id/share", requireAuth, (req, res) => {
+  const row = accessibleDocumentRow(req.params.id, req.user);
+  if (!row) throw new HttpError(404, "Document not found.");
+  if (row.created_by !== req.user.id) {
+    throw new HttpError(403, "Only the owner can share this document.");
+  }
+  if (typeof req.body?.enabled !== "boolean") {
+    throw new HttpError(400, "Share enabled must be true or false.");
+  }
+
+  getDb()
+    .prepare("UPDATE documents SET public_share = ? WHERE id = ?")
+    .run(req.body.enabled ? 1 : 0, row.id);
+
+  res.json({
+    share: sharePayload({ ...row, public_share: req.body.enabled ? 1 : 0 }),
+  });
+});
+
 workspaceRouter.post(
   "/documents/:id/images",
   requireAuth,
@@ -818,15 +882,24 @@ workspaceRouter.post(
   },
 );
 
-workspaceRouter.get("/documents/:id/images/:filename", requireAuth, async (req, res) => {
-  const row = accessibleDocumentRow(req.params.id, req.user);
-  if (!row) throw new HttpError(404, "Document not found.");
+workspaceRouter.get("/documents/:id/images/:filename", async (req, res) => {
+  const row = req.user ? accessibleDocumentRow(req.params.id, req.user) : null;
+  const sharedRow = row ? null : publicDocumentRow(req.params.id);
+  if (!row && !sharedRow?.public_share) {
+    throw new HttpError(404, "Document not found.");
+  }
 
-  const image = await openDocumentImage(row.id, req.params.filename);
+  const image = await openDocumentImage(
+    row?.id ?? sharedRow.id,
+    req.params.filename,
+  );
   if (!image) throw new HttpError(404, "Image not found.");
 
   res.type(image.content_type);
-  res.setHeader("Cache-Control", "private, max-age=3600");
+  res.setHeader(
+    "Cache-Control",
+    row ? "private, max-age=3600" : "no-store",
+  );
   res.sendFile(image.filePath, { dotfiles: "allow" });
 });
 

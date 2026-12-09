@@ -18,7 +18,7 @@ import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import { tags } from "@lezer/highlight";
-import { Folder, Download, Image as ImageIcon, Loader, Lock, PanelLeft, Users } from "../components/Icons.jsx";
+import { Folder, Download, Image as ImageIcon, Link, Loader, Lock, PanelLeft, Users } from "../components/Icons.jsx";
 import { downloadMarkdown } from "../lib/download.js";
 import { useCollaboration } from "./useCollaboration.js";
 import { liveMarkdown } from "./livePreview.js";
@@ -27,10 +27,11 @@ import { applyLink, selectionFormats, toggleInlineFormat } from "./formatting.js
 import { imageUploads, insertImageMarkdown } from "./imageSupport.js";
 import SelectionToolbar from "./SelectionToolbar.jsx";
 import AccessDialog from "../components/AccessDialog.jsx";
+import ShareDialog from "../components/ShareDialog.jsx";
 import ImageDialog from "./ImageDialog.jsx";
 import "./editor.css";
 
-const markdownHighlightStyle = HighlightStyle.define([
+export const markdownHighlightStyle = HighlightStyle.define([
   {
     tag: [
       tags.heading,
@@ -99,7 +100,7 @@ const markdownHighlightStyle = HighlightStyle.define([
   },
 ]);
 
-const editorTheme = EditorView.theme({
+export const editorTheme = EditorView.theme({
   "&": {
     height: "100%",
     backgroundColor: "transparent",
@@ -248,6 +249,7 @@ export default function EditorPane({
   const [titleError, setTitleError] = useState("");
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [imageDialogOpen, setImageDialogOpen] = useState(false);
   const [uploadingImages, setUploadingImages] = useState(0);
   const [imageError, setImageError] = useState("");
@@ -641,6 +643,8 @@ export default function EditorPane({
   const visiblePeople = people.slice(0, isNarrow ? 2 : 4);
   const extraPeople = people.length - visiblePeople.length;
   const showLoading = !initialLoadDone;
+  const isOwner =
+    user?.id != null && String(doc.createdBy) === String(user.id);
 
   return (
     <section className="editor-pane" data-color-mode={theme}>
@@ -708,6 +712,19 @@ export default function EditorPane({
                 Image
               </span>
             </button>
+            {isOwner ? (
+              <button
+                type="button"
+                className="editor-action"
+                onClick={() => setShareOpen(true)}
+                aria-label="Share"
+                title="Create a public link to this document"
+                aria-haspopup="dialog"
+              >
+                <Link size={15} aria-hidden="true" />
+                <span className="editor-action-label">Share</span>
+              </button>
+            ) : null}
             {doc.canManage ? (
               <button
                 type="button"
@@ -855,6 +872,10 @@ export default function EditorPane({
           onClose={() => setAccessOpen(false)}
           onSaved={onAccessChanged}
         />
+      ) : null}
+
+      {shareOpen ? (
+        <ShareDialog document={doc} onClose={() => setShareOpen(false)} />
       ) : null}
 
       {imageDialogOpen ? (
