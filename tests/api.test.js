@@ -1277,6 +1277,221 @@ test("workspace search matches titles and text, respects access, and follows liv
   assert.deepEqual(resultIds(await search(ownerClient, "pipeline")), [privateDoc.id]);
 });
 
+test("search ranks by relevance, matches partial words, and treats a term as text", async () => {
+  const { client } = await registerUser(createClient(), "search-ranking");
+  const marker = `rankwalk${Date.now().toString(36)}`;
+  const resultIds = (response) => response.body.results.map((item) => item.id);
+
+  // Created in this order on purpose: recency alone would put the shallow document
+  // first, so the assertion below only holds if the ranking is what ordered them.
+  const dense = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: {
+        title: "Ranking dense document",
+        content: `${marker} ${marker} ${marker} ${marker} ${marker} ${marker} ${marker} ${marker}`,
+      },
+    })
+  ).body.document;
+  const shallow = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: {
+        title: "Ranking shallow document",
+        content: `A single ${marker} mention, surrounded by enough text that this document is clearly the longer of the two.`,
+      },
+    })
+  ).body.document;
+
+  const ranked = await client.request(`/api/search?q=${encodeURIComponent(marker)}`);
+  assert.equal(ranked.status, 200);
+  assert.deepEqual(resultIds(ranked), [dense.id, shallow.id], "the denser match is ranked first");
+
+  const snippet = ranked.body.results[0].snippet;
+  assert.ok(snippet.includes(marker), "the snippet still contains the matched term");
+  assert.ok(!snippet.includes("["), "the snippet stays plain text for the client to highlight");
+
+  const partial = await client.request(`/api/search?q=${encodeURIComponent(marker.slice(0, 6))}`);
+  assert.equal(partial.status, 200);
+  assert.deepEqual(resultIds(partial), [dense.id, shallow.id], "a partial word matches as the user types");
+
+  // Terms are quoted as phrases, so a term that is FTS5 syntax is matched as text
+  // instead of being parsed as query syntax.
+  const literal = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: {
+        title: "Ranking syntax document",
+        content: `The literal call signal(turn) is matched as text, not as an operator.`,
+      },
+    })
+  ).body.document;
+  const syntaxHit = await client.request(`/api/search?q=${encodeURIComponent("signal(turn)")}`);
+  assert.equal(syntaxHit.status, 200, "a term with parentheses is not parsed as query syntax");
+  assert.deepEqual(resultIds(syntaxHit), [literal.id]);
+
+  // Nothing matchable in a query matches nothing, rather than the whole workspace.
+  const punctuation = await client.request(`/api/search?q=${encodeURIComponent("..")}`);
+  assert.equal(punctuation.status, 200);
+  assert.deepEqual(punctuation.body.results, [], "a query of punctuation alone matches nothing");
+
+  const control = await client.request(`/api/search?q=${encodeURIComponent("a\u0000b")}`);
+  assert.equal(control.status, 200, "a control character is not parsed as query syntax");
+  assert.deepEqual(control.body.results, []);
+});
+
+test("the search index follows a document through rename, folder deletion and deletion", async () => {
+  const { client } = await registerUser(createClient(), "search-index-walk");
+  const bodyTerm = `indexwalk${Date.now().toString(36)}`;
+  const titleTerm = `titlewalk${Date.now().toString(36)}`;
+  const search = (term) => client.request(`/api/search?q=${encodeURIComponent(term)}`);
+  const resultIds = (response) => response.body.results.map((item) => item.id);
+  const indexedRows = (documentId) => {
+    const database = new DatabaseSync(path.join(dataDir, "margin.db"), { readOnly: true });
+    try {
+      return database
+        .prepare("SELECT COUNT(*) AS count FROM document_search WHERE document_id = ?")
+        .get(documentId).count;
+    } finally {
+      database.close();
+    }
+  };
+
+  const document = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: { title: "Index walk document", content: `Text containing ${bodyTerm}.` },
+    })
+  ).body.document;
+  assert.deepEqual(resultIds(await search(bodyTerm)), [document.id]);
+
+  // The new term is in no other place, so finding it proves the rename refreshed
+  // the index row rather than the text.
+  await client.request(`/api/documents/${document.id}`, {
+    method: "PATCH",
+    body: { title: `${titleTerm} renamed title` },
+  });
+  const renamed = await search(titleTerm);
+  assert.equal(renamed.status, 200);
+  assert.deepEqual(resultIds(renamed), [document.id], "the index row carries the renamed title");
+  assert.equal(renamed.body.results[0].matchType, "title");
+
+  // An FTS5 table gets no ON DELETE CASCADE from documents, so the folder deletion
+  // path has to remove the index row itself.
+  const folder = (
+    await client.request("/api/folders", {
+      method: "POST",
+      body: { name: "Index walk folder" },
+    })
+  ).body.folder;
+  const nested = (
+    await client.request("/api/documents", {
+      method: "POST",
+      body: {
+        title: "Index walk nested document",
+        folderId: folder.id,
+        content: `Text containing ${bodyTerm} nested here.`,
+      },
+    })
+  ).body.document;
+  assert.deepEqual(
+    new Set(resultIds(await search(bodyTerm))),
+    new Set([document.id, nested.id]),
+    "both documents are indexed",
+  );
+
+  const removed = await client.request(`/api/folders/${folder.id}`, { method: "DELETE" });
+  assert.equal(removed.status, 204);
+  assert.deepEqual(resultIds(await search(bodyTerm)), [document.id]);
+  assert.equal(indexedRows(nested.id), 0, "the index row is removed with the document");
+
+  await client.request(`/api/documents/${document.id}`, { method: "DELETE" });
+  assert.deepEqual(resultIds(await search(bodyTerm)), []);
+  assert.equal(indexedRows(document.id), 0, "the index row is removed with the document");
+});
+
+test("an older database with the plain search table is rebuilt as an index at boot", async () => {
+  const first = await launchServer();
+  let second = null;
+  try {
+    const registered = await fetch(`${first.url}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "search-legacy", password: PASSWORD }),
+    });
+    assert.equal(registered.status, 201);
+    const cookie = registered.headers.getSetCookie()[0].split(";")[0];
+    const run = Date.now().toString(36);
+    const titleTerm = `titlesole${run}`;
+    const migratedTerm = `rowswalk${run}`;
+    const decodedTerm = `statefile${run}`;
+
+    const searchHeaders = { Cookie: cookie };
+    const createDocument = async (title, content) => {
+      const response = await fetch(`${first.url}/api/documents`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...searchHeaders },
+        body: JSON.stringify({ title, content }),
+      });
+      assert.equal(response.status, 201);
+      return (await response.json()).document;
+    };
+
+    const migratedText = `Legacy row text with ${migratedTerm}.`;
+    const decodedText = `Text with ${decodedTerm}.`;
+    const migrated = await createDocument(
+      `Legacy document with ${titleTerm}`,
+      "Stored text is not in the legacy row.",
+    );
+    const decoded = await createDocument("Legacy document with no index row", decodedText);
+
+    await first.stop({ removeData: false });
+
+    // Rewrite the database as the first revision left it: a plain table holding text,
+    // and nothing at all for a document written before that table existed. The copied
+    // text is deliberately different from what the state file holds, so finding it
+    // can only come from the copied row.
+    const database = new DatabaseSync(path.join(first.dataDir, "margin.db"));
+    try {
+      database.exec("DROP TABLE document_search");
+      database.exec(
+        `CREATE TABLE document_search (
+           document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+           content TEXT NOT NULL DEFAULT ''
+         )`,
+      );
+      database
+        .prepare("INSERT INTO document_search (document_id, content) VALUES (?, ?)")
+        .run(migrated.id, migratedText);
+    } finally {
+      database.close();
+    }
+
+    second = await launchServer({ dataDir: first.dataDir });
+    const searchFrom = async (term) => {
+      const response = await fetch(`${second.url}/api/search?q=${encodeURIComponent(term)}`, {
+        headers: { Cookie: cookie },
+      });
+      assert.equal(response.status, 200);
+      return (await response.json()).results.map((item) => item.id);
+    };
+
+    // The plain table could not answer for a title, so the rebuilt index takes
+    // titles from the stored documents, and a document with no row at all is
+    // decoded from its state file.
+    assert.deepEqual(await searchFrom(titleTerm), [migrated.id], "titles are part of the index");
+    assert.deepEqual(await searchFrom(migratedTerm), [migrated.id], "the copied rows still match");
+    assert.deepEqual(
+      await searchFrom(decodedTerm),
+      [decoded.id],
+      "a document with no row is indexed at boot",
+    );
+  } finally {
+    await second?.stop({ removeData: false });
+    await first.stop();
+  }
+});
+
 test("creating a restricted document can invite existing people immediately", async () => {
   const { client: ownerClient } = await registerUser(createClient(), "invite-owner");
   const { client: guestClient, user: guest } = await registerUser(createClient(), "invite-guest");

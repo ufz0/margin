@@ -7,7 +7,7 @@ import { adminRouter } from "./admin.js";
 import { attachUser, authRouter } from "./auth.js";
 import { attachCollab, closeCollab } from "./collab.js";
 import { DATA_DIR, DIST_DIR, HOST, IS_PRODUCTION, PORT, TRUST_PROXY } from "./config.js";
-import { closeDb, getDb } from "./db.js";
+import { closeDb, ensureSearchIndex, getDb } from "./db.js";
 import { HttpError } from "./errors.js";
 import { eventsRouter } from "./events.js";
 import { workspaceRouter } from "./workspace.js";
@@ -150,6 +150,7 @@ attachCollab(server);
 
 async function start() {
   getDb();
+  await ensureSearchIndex();
 
   await new Promise((resolve, reject) => {
     const onError = (error) => {
