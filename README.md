@@ -17,8 +17,9 @@ show exactly who is writing where.
 - **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
   nesting with cycle protection. Right-click the sidebar to create items in place.
 - **Workspace search** — the search bar at the top of the sidebar matches titles and text in every
-  document you can access, shows where each match is, and opens the document when clicked. Press
-  `/` to jump to the field and Escape to clear it.
+  document you can access, orders the results by relevance with the closest match first, matches a
+  partial word while you are typing, shows where each match is, and opens the document when clicked.
+  Press `/` to jump to the field and Escape to clear it.
 - **Document access** — choose “everyone with folder access” or “only people I choose” and pick the
   people while creating a document, then adjust invitations from the access control in the top
   right.
@@ -183,9 +184,13 @@ remote carets. Each document's encoded CRDT state is stored at `DATA_DIR/docs/<i
 on edits and flushed when the last editor disconnects. SQLite holds users, sessions, folders, and
 document metadata.
 
-Workspace search matches against a `document_search` table that is refreshed when a document is
-created and on each debounced save, so a query does not decode every `.bin` file. Documents written
-before that table existed are indexed on the first search that reads them.
+Workspace search answers from an FTS5 index over the title and body text of each document, so a
+query reads the index instead of every document, ranks matches by relevance, and takes the shown
+snippet from the indexed text. Each search term is quoted as a phrase, so a term that looks like
+search syntax is not parsed as an operator. The index is refreshed when a document is created, renamed
+or deleted, and on each debounced save; documents written before the index existed are indexed once at
+boot. Results are capped at 50, from at most 1000 ranked candidates, and access is checked for every
+candidate before it is returned.
 
 ## Notes
 

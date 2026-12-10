@@ -13,7 +13,15 @@ import {
   pruneFolderConnections,
   readLiveDocumentText,
 } from "./collab.js";
-import { getDb, indexDocumentText, toDocument, toFolder, toUser } from "./db.js";
+import {
+  getDb,
+  indexDocumentSearch,
+  indexDocumentTitle,
+  removeDocumentSearch,
+  toDocument,
+  toFolder,
+  toUser,
+} from "./db.js";
 import { HttpError } from "./errors.js";
 import { notifyWorkspaceChanged } from "./events.js";
 import { requireAuth } from "./auth.js";
@@ -30,7 +38,13 @@ const MAX_CONTENT_LENGTH = 1_000_000;
 const MAX_FOLDER_DEPTH = 64;
 const MAX_SEARCH_QUERY_LENGTH = 200;
 const MAX_SEARCH_RESULTS = 50;
-const SEARCH_SNIPPET_RADIUS = 60;
+// Access is checked after ranking, so this window bounds the work a query can do.
+// A term that matches far more documents than the window can hide results the
+// caller would be allowed to open, which the full scan it replaces could not.
+const MAX_SEARCH_CANDIDATES = 1000;
+const SEARCH_SNIPPET_TOKENS = 30;
+// bm25 weights are positional and match the index columns: document_id, title, content.
+const SEARCH_BM25_WEIGHTS = "0, 5.0, 1.0";
 // public_share must be selected here: the share routes build their response from
 // this row, and without it a publicly shared document reported "link is off".
 const DOCUMENT_COLUMNS =
@@ -90,39 +104,26 @@ function accessibleFolderRow(folderId, user, context = createAccessContext(user)
 }
 
 /**
- * A document matches when every term appears in its title or its text. The
- * snippet is centred on the earliest term found in the text so the client can
- * show where the hit came from.
+ * Builds the FTS5 match expression from the search terms. Each term is quoted as
+ * a phrase, so nothing in a term is read as FTS5 syntax, and the phrase may match
+ * a prefix so a partial word still matches while the user is typing. Terms with
+ * nothing matchable in them are dropped, including control characters, which FTS5
+ * cannot parse inside a quoted string.
  */
-function matchDocument(title, content, terms) {
-  const titleLower = String(title ?? "").toLowerCase();
-  const textLower = String(content ?? "").toLowerCase();
-  for (const term of terms) {
-    if (!titleLower.includes(term) && !textLower.includes(term)) return null;
-  }
-
-  if (terms.every((term) => titleLower.includes(term))) {
-    return { matchType: "title", snippet: "" };
-  }
-
-  let position = -1;
-  let matchedTerm = "";
-  for (const term of terms) {
-    const index = textLower.indexOf(term);
-    if (index !== -1 && (position === -1 || index < position)) {
-      position = index;
-      matchedTerm = term;
-    }
-  }
-
-  return { matchType: "content", snippet: buildSnippet(content, position, matchedTerm) };
+function searchMatchQuery(terms) {
+  return terms
+    .filter((term) => /[\p{L}\p{N}]/u.test(term) && !/[\p{C}]/u.test(term))
+    .map((term) => `"${term.replaceAll('"', '""')}"*`)
+    .join(" ");
 }
 
-function buildSnippet(content, position, term) {
-  if (position < 0) return "";
-  const start = Math.max(0, position - SEARCH_SNIPPET_RADIUS);
-  const end = Math.min(content.length, position + term.length + SEARCH_SNIPPET_RADIUS);
-  return content.slice(start, end).replace(/\s+/g, " ").trim();
+/**
+ * Snippets are plain text with the markers left empty, because the client
+ * highlights the terms itself. A snippet for a title match stays empty, as it
+ * always has: the result title is already the match.
+ */
+function searchSnippet(text) {
+  return String(text ?? "").replace(/\s+/g, " ").trim();
 }
 
 function readDocumentVisibility(value, fallback = "inherit") {
@@ -489,9 +490,11 @@ workspaceRouter.get("/tree", requireAuth, (req, res) => {
   res.json({ folders, documents });
 });
 
-// Workspace-wide search over titles and the indexed text, filtered through the
-// same access rules as the tree.
-workspaceRouter.get("/search", requireAuth, async (req, res) => {
+// Workspace-wide search, answered from the FTS5 index: the match finds candidate
+// documents, SQLite ranks them, and the snippet comes from the indexed text.
+// Access is checked on the way out with the same rules as the tree, so a query
+// never shows a document the caller cannot open.
+workspaceRouter.get("/search", requireAuth, (req, res) => {
   const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
   if (!query) throw new HttpError(400, "Enter a search term.");
   if (query.length > MAX_SEARCH_QUERY_LENGTH) {
@@ -502,41 +505,45 @@ workspaceRouter.get("/search", requireAuth, async (req, res) => {
   }
 
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const matchQuery = searchMatchQuery(terms);
+  if (!matchQuery) {
+    // An empty FTS5 expression matches every document, so a query with nothing
+    // matchable in it has to answer with nothing instead.
+    res.json({ query, results: [] });
+    return;
+  }
+
   const context = createAccessContext(req.user);
   const rows = getDb()
     .prepare(
-      `SELECT ${DOCUMENT_COLUMNS}, COALESCE(s.content, '') AS indexed_text
-       FROM documents d
-       LEFT JOIN document_search s ON s.document_id = d.id
-       ORDER BY d.updated_at DESC, d.created_at DESC`,
+      `SELECT ${DOCUMENT_COLUMNS},
+              bm25(document_search, ${SEARCH_BM25_WEIGHTS}) AS score,
+              snippet(document_search, 2, '', '', '…', ${SEARCH_SNIPPET_TOKENS}) AS snippet
+       FROM document_search
+       JOIN documents d ON d.id = document_search.document_id
+       WHERE document_search MATCH ?
+       ORDER BY score, d.updated_at DESC, d.created_at DESC
+       LIMIT ?`,
     )
-    .all();
+    .all(matchQuery, MAX_SEARCH_CANDIDATES);
 
   const results = [];
   for (const row of rows) {
     if (!context.canAccessDocument(row, req.user)) continue;
 
-    let indexedText = row.indexed_text;
-    if (!indexedText) {
-      // Documents written before the search index existed are indexed on read.
-      indexedText = await readDocumentText(row.id);
-      if (indexedText) indexDocumentText(row.id, indexedText);
-    }
-
-    const match = matchDocument(row.title, indexedText, terms);
-    if (!match) continue;
-
     const document = toDocument(row);
-    document.matchType = match.matchType;
-    document.snippet = match.snippet;
+    const titleLower = String(row.title ?? "").toLowerCase();
+    document.matchType = terms.every((term) => titleLower.includes(term)) ? "title" : "content";
+    document.snippet = document.matchType === "title" ? "" : searchSnippet(row.snippet);
     results.push(document);
     if (results.length >= MAX_SEARCH_RESULTS) break;
   }
 
-  // Title matches first, then the tree's most-recent-first order within a group.
+  // Grouping only, so the relevance order the index produced is kept inside each
+  // group; sorting is stable, and recency is the tie-break in the query itself.
   results.sort((a, b) => {
-    if (a.matchType !== b.matchType) return a.matchType === "title" ? -1 : 1;
-    return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+    if (a.matchType === b.matchType) return 0;
+    return a.matchType === "title" ? -1 : 1;
   });
 
   res.json({ query, results });
@@ -737,7 +744,11 @@ workspaceRouter.delete("/folders/:id", requireAuth, async (req, res) => {
   db.exec("BEGIN IMMEDIATE");
   try {
     const deleteDocument = db.prepare("DELETE FROM documents WHERE id = ?");
-    for (const document of documents) deleteDocument.run(document.id);
+    const deleteSearchRow = db.prepare("DELETE FROM document_search WHERE document_id = ?");
+    for (const document of documents) {
+      deleteDocument.run(document.id);
+      deleteSearchRow.run(document.id);
+    }
     const deleteFolder = db.prepare("DELETE FROM folders WHERE id = ?");
     const deepestFirst = [...subtree].sort((a, b) => b.depth - a.depth);
     for (const { row } of deepestFirst) deleteFolder.run(row.id);
@@ -926,7 +937,7 @@ workspaceRouter.post("/documents", requireAuth, async (req, res) => {
     throw error;
   }
 
-  indexDocumentText(document.id, content);
+  indexDocumentSearch(document.id, content);
 
   notifyWorkspaceChanged(
     { reason: "document-created", documentId: document.id },
@@ -1108,6 +1119,7 @@ workspaceRouter.patch("/documents/:id", requireAuth, (req, res) => {
   if (changed) {
     db.prepare("UPDATE documents SET title = ?, folder_id = ?, updated_at = ? WHERE id = ?")
       .run(title, folderId, Date.now(), existing.id);
+    if (title !== existing.title) indexDocumentTitle(existing.id, title, db);
     if (folderId !== (existing.folder_id ?? null)) {
       pruneDocumentConnections(existing.id);
     }
@@ -1133,6 +1145,7 @@ workspaceRouter.delete("/documents/:id", requireAuth, async (req, res) => {
 
   const audience = documentAudience(existing, createAccessContext(req.user));
   db.prepare("DELETE FROM documents WHERE id = ?").run(existing.id);
+  removeDocumentSearch(existing.id, db);
   notifyWorkspaceChanged(
     { reason: "document-deleted", documentId: existing.id },
     audience,

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DB_PATH, ensureDataDirs } from "./config.js";
+import { readDocumentText } from "./ydoc.js";
 
 let db = null;
 
@@ -114,16 +115,83 @@ const SCHEMA = `
 
   CREATE INDEX IF NOT EXISTS idx_document_images_document ON document_images(document_id);
 
-  CREATE TABLE IF NOT EXISTS document_search (
-    document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
-    content TEXT NOT NULL DEFAULT ''
-  );
-
   CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
 `;
+
+/**
+ * The search index covers the title and body text of every document, so a query
+ * is answered from the index instead of by reading every document. Being an FTS5
+ * table, it cannot inherit the ON DELETE CASCADE behaviour of `documents`, so the
+ * code that creates, renames or deletes a document maintains the row instead.
+ */
+const SEARCH_INDEX_SCHEMA = `
+  CREATE VIRTUAL TABLE IF NOT EXISTS document_search USING fts5(
+    document_id UNINDEXED,
+    title,
+    content,
+    tokenize = 'unicode61 remove_diacritics 2'
+  );
+`;
+
+function ensureSearchIndexShape(database) {
+  const entry = database
+    .prepare("SELECT sql FROM sqlite_master WHERE name = 'document_search'")
+    .get();
+  if (!entry) {
+    database.exec(SEARCH_INDEX_SCHEMA);
+    return;
+  }
+  if (/fts5/i.test(entry.sql)) return;
+
+  // The first revision stored plain text in an ordinary table, which can neither
+  // rank results nor produce a snippet. Rebuild it as an index over the same rows.
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    database.exec("ALTER TABLE document_search RENAME TO document_search_legacy");
+    database.exec(SEARCH_INDEX_SCHEMA);
+    database.exec(
+      `INSERT INTO document_search (document_id, title, content)
+       SELECT l.document_id, d.title, l.content
+       FROM document_search_legacy l
+       JOIN documents d ON d.id = l.document_id`,
+    );
+    database.exec("DROP TABLE document_search_legacy");
+    database.exec("COMMIT");
+  } catch (error) {
+    try {
+      database.exec("ROLLBACK");
+    } catch {
+      // The transaction may already be rolled back by SQLite.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Documents created before the index existed have no row, so a query could never
+ * find them. They are indexed once at boot; every later change goes through the
+ * routes that own the document. One unreadable state file must not stop the
+ * server, so a document that cannot be decoded is skipped and reported.
+ */
+export async function ensureSearchIndex(db = getDb()) {
+  const missing = db
+    .prepare(
+      `SELECT d.id FROM documents d
+       WHERE NOT EXISTS (SELECT 1 FROM document_search WHERE document_id = d.id)`,
+    )
+    .all();
+
+  for (const row of missing) {
+    try {
+      indexDocumentSearch(row.id, await readDocumentText(row.id), db);
+    } catch (error) {
+      console.error(`[search] Could not index ${row.id}: ${error.message}`);
+    }
+  }
+}
 
 export function getDb() {
   if (db) return db;
@@ -165,6 +233,8 @@ export function getDb() {
       "ALTER TABLE folders ADD COLUMN visibility TEXT NOT NULL DEFAULT 'workspace'",
     );
   }
+
+  ensureSearchIndexShape(db);
 
   // Self-signup is on until an administrator turns it off.
   db.prepare(
@@ -212,14 +282,35 @@ export function setSelfSignupEnabled(enabled, db = getDb()) {
 }
 
 /**
- * Adds or refreshes the text workspace search matches against. Documents written
- * before the index existed are filled in lazily by the search route.
+ * Adds or refreshes the index row for a document. The title is read from the
+ * stored row because the index has to mirror it, while the callers that save text
+ * only have the text. A save that was already queued when the document was deleted
+ * has no row to write, so it is dropped here rather than left as an index row for
+ * a document that no longer exists.
  */
-export function indexDocumentText(documentId, content, db = getDb()) {
-  db.prepare(
-    `INSERT INTO document_search (document_id, content) VALUES (?, ?)
-     ON CONFLICT(document_id) DO UPDATE SET content = excluded.content`,
-  ).run(documentId, content);
+export function indexDocumentSearch(documentId, content, db = getDb()) {
+  const row = db.prepare("SELECT title FROM documents WHERE id = ?").get(documentId);
+  if (!row) return;
+  const update = db.prepare(
+    "UPDATE document_search SET title = ?, content = ? WHERE document_id = ?",
+  );
+  if (update.run(row.title, content, documentId).changes === 0) {
+    db.prepare("INSERT INTO document_search (document_id, title, content) VALUES (?, ?, ?)").run(
+      documentId,
+      row.title,
+      content,
+    );
+  }
+}
+
+/** The title is the only part of an index row a rename changes. */
+export function indexDocumentTitle(documentId, title, db = getDb()) {
+  db.prepare("UPDATE document_search SET title = ? WHERE document_id = ?").run(title, documentId);
+}
+
+/** An index row is removed by the code that deletes the document. */
+export function removeDocumentSearch(documentId, db = getDb()) {
+  db.prepare("DELETE FROM document_search WHERE document_id = ?").run(documentId);
 }
 
 export function toFolder(row) {
