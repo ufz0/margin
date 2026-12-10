@@ -170,7 +170,7 @@ test.describe("workspace tree", () => {
     await expect(page.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
 
     const activeRow = page.locator(".tree-row.tree-doc.is-active").first();
-    await expect(activeRow.locator(".tree-owner-badge")).toHaveText("Yours");
+    await expect(activeRow.locator(".tree-owner-badge")).toHaveText("You");
     await expect(page.locator(".editor-topbar-right")).not.toContainText("Saved");
     await expect(page.locator(".editor-footer")).not.toContainText("Cursors are live");
 
@@ -200,7 +200,7 @@ test.describe("workspace tree", () => {
       .locator(".tree-row.tree-doc")
       .filter({ hasText: document })
       .first();
-    await expect(documentRow.locator(".tree-owner-badge")).toHaveText("Yours");
+    await expect(documentRow.locator(".tree-owner-badge")).toHaveText("You");
 
     await documentRow.dragTo(folderRow);
 
@@ -384,7 +384,7 @@ test.describe("workspace tree", () => {
       .locator(".tree-row.tree-folder")
       .filter({ hasText: folder })
       .first();
-    await expect(ownedFolderRow.locator(".tree-owner-badge")).toHaveText("Yours");
+    await expect(ownedFolderRow.locator(".tree-owner-badge")).toHaveText("You");
 
     // Rename the active document from the sidebar menu.
     await openRowMenu(page, document);
@@ -1038,7 +1038,7 @@ test.describe("document tools", () => {
         .locator(".sidebar .tree-row.tree-doc")
         .filter({ hasText: title })
         .first();
-      await expect(ownerRow.locator(".tree-owner-badge")).toHaveText("Yours");
+      await expect(ownerRow.locator(".tree-owner-badge")).toHaveText("You");
       await expect(ownerRow.locator(".tree-lock")).toBeVisible();
       await expect(ownerRow.locator(".tree-owner-badge + .tree-lock")).toHaveCount(1);
 

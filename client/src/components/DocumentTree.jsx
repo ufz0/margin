@@ -258,7 +258,7 @@ function FolderNode({
               title="You own this folder"
               aria-hidden="true"
             >
-              Yours
+              You
             </span>
           ) : null}
           {folder.visibility === "restricted" ? (
@@ -378,7 +378,7 @@ function DocumentRow({
               title="You own this document"
               aria-hidden="true"
             >
-              Yours
+              You
             </span>
           ) : null}
           {document.visibility === "restricted" ? (
