@@ -32,6 +32,10 @@ show exactly who is writing where.
   URL. Uploaded images are cleaned up when their Markdown reference is removed.
 - **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
   server-side and survive reconnects.
+- **Offline editing** — the editor keeps working when the connection drops and nothing typed is lost.
+  Edits are buffered in the browser per document, so closing or reloading the page still restores them,
+  and they are sent to the server once the connection returns. The status in the top right shows when
+  changes are held only on this device.
 - **Live workspace** — folder, document and permission changes appear in every open tab without a
   refresh. Deleted documents close automatically for everyone who has them open.
 - **Live presence** — teammate avatars, usernames, colored selections, and a named caret at every
@@ -183,6 +187,13 @@ Collaboration uses the standard `y-websocket` v3 protocol. The shared text is a 
 remote carets. Each document's encoded CRDT state is stored at `DATA_DIR/docs/<id>.bin`, debounced
 on edits and flushed when the last editor disconnects. SQLite holds users, sessions, folders, and
 document metadata.
+
+Edits made while the socket is closed are buffered in IndexedDB
+(`client/src/editor/offlineStorage.js`) as the encoded document state, because a partial update cannot
+be applied on its own to an empty document. A record only exists while its content has not been
+delivered: it is applied again on the next mount and then written to the socket, since a reconnecting
+`y-websocket` only sends its state vector. Yjs merges the buffered content with anything changed
+while the tab was away, and the record is dropped once it has been sent.
 
 Workspace search answers from an FTS5 index over the title and body text of each document, so a
 query reads the index instead of every document, ranks matches by relevance, and takes the shown

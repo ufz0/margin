@@ -56,4 +56,5 @@ docs/       screenshots only — no prose docs
 - The same-origin check compares `Origin` against the host the request reached, including `X-Forwarded-Host` with the port. A proxy that drops the port breaks every proxied write; keep it strict.
 - `TRUST_PROXY` is only safe when the API is not directly reachable; clients can otherwise spoof their forwarded address.
 - Keep the caps: image size/count per document and per account, request body 2 MB, collaboration message and doc state size limits.
+- The offline buffer (`client/src/editor/offlineStorage.js`) stores the whole encoded document state, not per-transaction updates — Yjs cannot apply a partial update to an empty document. Its IndexedDB store uses an in-line key, so `put()` must not be given a key argument. A reconnecting `y-websocket` only sends its state vector, so buffered content has to be written out by hand.
 - Do not commit `.data/`, `dist/`, `test-results/`, or `.env`.

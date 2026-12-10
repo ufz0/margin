@@ -607,6 +607,80 @@ test.describe("collaboration", () => {
   });
 });
 
+test.describe("offline editing", () => {
+  // A page cannot reload while it is offline, so the stored record is read directly:
+  // it is what the editor restores on the next mount.
+  async function offlineBuffer(page, documentId) {
+    return page.evaluate(async (id) => {
+      const db = await new Promise((resolve, reject) => {
+        const opening = indexedDB.open("margin-offline", 1);
+        opening.onsuccess = () => resolve(opening.result);
+        opening.onerror = () => reject(new Error("offline storage is not available"));
+      });
+      const record = await new Promise((resolve) => {
+        const request = db.transaction("documents", "readonly").objectStore("documents").get(id);
+        request.onsuccess = () => resolve(request.result ?? null);
+        request.onerror = () => resolve(null);
+      });
+      if (!record) return null;
+      // The record holds the encoded document; text inside it is plain bytes.
+      const bytes = new Uint8Array(record.state ?? []);
+      return { bytes: bytes.length, text: String.fromCharCode(...bytes) };
+    }, documentId);
+  }
+
+  function documentIdFromPage(page) {
+    return /doc\/([0-9a-f-]+)/.exec(new URL(page.url()).hash)?.[1] ?? null;
+  }
+
+  test("keeps edits typed offline in the browser and sends them when the connection returns", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const username = uniqueName("e2e_offline_");
+    const title = uniqueName("Offline buffer ");
+    const typedOffline = uniqueName("typedoffline");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await typeEditorLines(page, ["typed while online"]);
+    await expect(page.locator(".conn-status")).toHaveCount(0);
+
+    await page.context().setOffline(true);
+    const status = page.locator(".conn-status");
+    await expect(status).toContainText("Offline", { timeout: 30_000 });
+    await expect(status).toHaveAttribute("aria-label", /stored on this device/);
+
+    await typeEditorLines(page, [typedOffline]);
+
+    // Nothing can reach the server while offline, so the text is only in the browser.
+    // The record is written after a short debounce, so poll for it.
+    const documentId = documentIdFromPage(page);
+    await expect
+      .poll(async () => (await offlineBuffer(page, documentId))?.text ?? "")
+      .toContain(typedOffline);
+
+    await page.context().setOffline(false);
+    await expect(page.locator(".conn-status")).toHaveCount(0, { timeout: 30_000 });
+
+    // The buffer is dropped once it has been delivered, and the server then indexes the
+    // text like any other save — it could only have come from the offline session.
+    await expect.poll(async () => (await offlineBuffer(page, documentId)) === null).toBe(true);
+    await expect
+      .poll(
+        async () => {
+          const results = await page.evaluate(async (searchTerm) => {
+            const response = await fetch(`/api/search?q=${encodeURIComponent(searchTerm)}`);
+            return response.json();
+          }, typedOffline);
+          return results.results?.some((result) => result.snippet.includes(typedOffline)) ?? false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+  });
+});
+
 test.describe("markdown editor", () => {
   test("renders Markdown in place and keeps it editable", async ({ page }) => {
     test.setTimeout(90_000);
