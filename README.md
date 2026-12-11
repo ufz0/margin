@@ -32,9 +32,9 @@ show exactly who is writing where.
   URL. Uploaded images are cleaned up when their Markdown reference is removed.
 - **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
   server-side and survive reconnects.
-- **Offline editing** — the editor keeps working when the connection drops and nothing typed is lost.
-  Edits are buffered in the browser per document, so closing or reloading the page still restores them,
-  and they are sent to the server once the connection returns. The status in the top right shows when
+- **Offline editing** — the editor keeps working when the connection drops. Edits are buffered in the
+  browser per document, so closing or reloading the page still restores them, and the normal sync
+  carries them to the server once the connection returns. The status in the top right shows when
   changes are held only on this device.
 - **Live workspace** — folder, document and permission changes appear in every open tab without a
   refresh. Deleted documents close automatically for everyone who has them open.
@@ -190,10 +190,13 @@ document metadata.
 
 Edits made while the socket is closed are buffered in IndexedDB
 (`client/src/editor/offlineStorage.js`) as the encoded document state, because a partial update cannot
-be applied on its own to an empty document. A record only exists while its content has not been
-delivered: it is applied again on the next mount and then written to the socket, since a reconnecting
-`y-websocket` only sends its state vector. Yjs merges the buffered content with anything changed
-while the tab was away, and the record is dropped once it has been sent.
+be applied on its own to an empty document. The buffer serves the reload case: a fresh document on the
+next mount applies the record again, and the standard `y-websocket` handshake then carries the restored
+content to the server — the server sends a SyncStep1 on every connection and the provider answers with
+the diff of everything the server is missing, so no manual send is needed. Yjs merges the buffered
+content with anything changed while the tab was away, and the record is dropped once a sync has
+completed. Records are also discarded when the signed-in account changes, so one user's undelivered
+text is never restored under another's session.
 
 Workspace search answers from an FTS5 index over the title and body text of each document, so a
 query reads the index instead of every document, ranks matches by relevance, and takes the shown

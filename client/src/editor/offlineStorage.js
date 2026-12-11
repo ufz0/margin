@@ -1,8 +1,9 @@
 // Local copy of what the server does not have yet: the text typed while the
 // connection is down. IndexedDB is the only storage that survives a reload, so this
 // is what makes an offline session recoverable. Records are per document and are kept
-// only while their content is undelivered, so the presence of a record means exactly
-// "this text is not on the server".
+// only until the server has the content: a completed sync drops them, and so does a
+// change of the signed-in account, so one user's undelivered text is never restored
+// under another's session.
 //
 // A record holds the whole encoded document. A partial update cannot be applied to an
 // empty doc on its own: Yjs drops the items whose left/right references are missing.
@@ -10,6 +11,15 @@ const DB_NAME = "margin-offline";
 const STORE = "documents";
 
 let opening = null;
+
+// Bumped by clearAllOfflineRecords. Writes scheduled before a clear carry the old
+// generation and are dropped when they settle, so an unmount snapshot cannot land
+// after the clear that supersedes it.
+let clearGeneration = 0;
+
+export function offlineGeneration() {
+  return clearGeneration;
+}
 
 // IndexedDB is unavailable in some private-mode browsers. Every call then resolves
 // to null and the editor keeps working with an in-memory session only.
@@ -75,7 +85,9 @@ export async function readOfflineRecord(documentId) {
   };
 }
 
-export async function writeOfflineRecord(record) {
+export async function writeOfflineRecord(record, generation = clearGeneration) {
+  // A write scheduled before a clear-all is stale by the time it settles.
+  if (generation !== clearGeneration) return false;
   const db = await openStore();
   if (!db) return false;
   // The store key is the record's own id, so no key argument is passed.
@@ -86,4 +98,15 @@ export async function clearOfflineRecord(documentId) {
   const db = await openStore();
   if (!db) return false;
   return runTransaction(db, "readwrite", (store) => store.delete(documentId));
+}
+
+/**
+ * Discards every record, e.g. when the signed-in account changes: the buffer is per
+ * document but not per user.
+ */
+export async function clearAllOfflineRecords() {
+  clearGeneration += 1;
+  const db = await openStore();
+  if (!db) return false;
+  return runTransaction(db, "readwrite", (store) => store.clear());
 }

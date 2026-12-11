@@ -7,6 +7,7 @@ import Sidebar from "./components/Sidebar.jsx";
 import EmptyState from "./components/EmptyState.jsx";
 import EditorPane from "./editor/EditorPane.jsx";
 import PublicDocumentPage, { publicDocumentId } from "./pages/PublicDocumentPage.jsx";
+import { clearAllOfflineRecords } from "./editor/offlineStorage.js";
 import { LogoMark } from "./components/Icons.jsx";
 
 const MOBILE_BREAKPOINT = "(max-width: 900px)";
@@ -181,6 +182,19 @@ export default function App() {
     localStorage.removeItem("margin-last-doc");
     window.history.replaceState(null, "", window.location.pathname);
   }, [logout]);
+
+  // The offline buffer is per document but not per user: when the signed-in account
+  // goes away or changes, discard the records so the next account can never restore
+  // the previous user's undelivered text. This covers explicit sign-out and the
+  // 401 path alike; the first resolution of `user` after a page load must not clear,
+  // or undelivered records would die before the same user signs back in.
+  const previousUserId = useRef(null);
+  useEffect(() => {
+    const currentId = user?.id ?? null;
+    const previous = previousUserId.current;
+    previousUserId.current = currentId;
+    if (previous && previous !== currentId) void clearAllOfflineRecords();
+  }, [user]);
 
   useEffect(() => {
     if (!user?.isAdmin) setAdminOpen(false);

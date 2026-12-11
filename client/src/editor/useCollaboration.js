@@ -1,30 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
-import * as encoding from "lib0/encoding";
-import * as syncProtocol from "y-protocols/sync";
-import { clearOfflineRecord, readOfflineRecord, writeOfflineRecord } from "./offlineStorage.js";
+import {
+  clearOfflineRecord,
+  offlineGeneration,
+  readOfflineRecord,
+  writeOfflineRecord,
+} from "./offlineStorage.js";
 
 const FALLBACK_COLOR = "#8b877c";
-const MESSAGE_SYNC = 0;
 const CACHE_ORIGIN = "offline-cache";
 const STORE_WRITE_DEBOUNCE_MS = 200;
-
-/**
- * Writes a buffered document state to the socket. On reconnect the provider only
- * sends its state vector, so content recorded while the socket was closed would
- * never reach the server on its own.
- */
-function sendBufferedState(provider, state) {
-  const socket = provider.ws;
-  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-
-  const encoder = encoding.createEncoder();
-  encoding.writeVarUint(encoder, MESSAGE_SYNC);
-  syncProtocol.writeUpdate(encoder, state);
-  socket.send(encoding.toUint8Array(encoder));
-  return true;
-}
 
 function collabUrl() {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
@@ -166,9 +152,9 @@ function buildConnection(status, synced, connectionError, closedInfo) {
 
 /**
  * Owns the Y.Doc, WebSocket provider and awareness for one document, plus the local
- * buffer that keeps edits made while offline and sends them once the connection is
- * back. A new document id always gets a fresh doc/provider pair; the hook is
- * defensive about React StrictMode mounting effects twice in development.
+ * buffer that keeps edits made while offline until the server has them. A new
+ * document id always gets a fresh doc/provider pair; the hook is defensive about
+ * React StrictMode mounting effects twice in development.
  */
 export function useCollaboration({ documentId, user }) {
   const [session, setSession] = useState(null);
@@ -232,14 +218,20 @@ export function useCollaboration({ documentId, user }) {
 
     // Only what the server does not have is kept here, so a reload can still restore
     // it. While the socket is unusable that means writing the document state to the
-    // browser; once the connection is back it is sent and the buffer is dropped.
+    // browser; once a sync completes the buffer is dropped, because the reconnect
+    // handshake has carried it to the server.
     let buffered = false;
     let writeChain = Promise.resolve();
     let writeTimer = 0;
 
     const storeBuffer = (snapshot) => {
+      // The generation is captured when the write is scheduled, not when it settles:
+      // a clear-all that happens in between must win over this snapshot.
+      const generation = offlineGeneration();
       writeChain = writeChain
-        .then(() => writeOfflineRecord({ id: documentId, state: snapshot, updatedAt: Date.now() }))
+        .then(() =>
+          writeOfflineRecord({ id: documentId, state: snapshot, updatedAt: Date.now() }, generation),
+        )
         .catch(() => {});
     };
 
@@ -251,10 +243,18 @@ export function useCollaboration({ documentId, user }) {
       }, STORE_WRITE_DEBOUNCE_MS);
     };
 
-    const flushBuffer = () => {
+    // Delivery on reconnect is the provider's job: the server sends a SyncStep1 on
+    // every connection and the provider answers with the diff of everything the
+    // server is missing, so the record is bookkeeping. Once a sync completes the
+    // content is on its way (or already there) and the record can go. A pending
+    // debounce write is cancelled with it — otherwise it would re-create a record
+    // for content the server already has.
+    const dropBuffer = () => {
+      if (writeTimer) {
+        window.clearTimeout(writeTimer);
+        writeTimer = 0;
+      }
       if (!buffered) return;
-      const snapshot = Y.encodeStateAsUpdate(ydoc);
-      if (!sendBufferedState(provider, snapshot)) return;
       buffered = false;
       writeChain = writeChain.then(() => clearOfflineRecord(documentId)).catch(() => {});
     };
@@ -295,7 +295,7 @@ export function useCollaboration({ documentId, user }) {
         setEverSynced(true);
         setConnectionError(false);
         setClosedInfo(null);
-        writeChain = writeChain.then(flushBuffer).catch(() => {});
+        dropBuffer();
       }
     };
 
@@ -354,8 +354,9 @@ export function useCollaboration({ documentId, user }) {
         if (disposed || !record || record.state.length === 0) return;
         Y.applyUpdate(ydoc, record.state, CACHE_ORIGIN);
         buffered = true;
-        // The connection may have come up while the record was loading.
-        writeChain = writeChain.then(flushBuffer).catch(() => {});
+        // The sync event may have fired while the record was loading; otherwise the
+        // next sync drops the record once the handshake has carried the content.
+        if (provider.synced) dropBuffer();
       })
       .catch(() => {});
 

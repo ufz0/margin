@@ -679,6 +679,92 @@ test.describe("offline editing", () => {
       )
       .toBe(true);
   });
+
+  // Hash navigation is a route the app itself listens for (the browser back/forward
+  // path), so it works while offline and unmounts the editor like a sidebar click.
+  function openByHash(page, documentId) {
+    return page.evaluate((id) => {
+      window.location.hash = `#/doc/${id}`;
+    }, documentId);
+  }
+
+  test("restores a buffered edit after leaving the document and coming back", async ({ page }) => {
+    test.setTimeout(120_000);
+    const username = uniqueName("e2e_restore_");
+    const title = uniqueName("Restore buffer ");
+    const otherTitle = uniqueName("Other document ");
+    const typedOffline = uniqueName("restoreoffline");
+
+    await register(page, username);
+    await createDocument(page, title);
+    const documentId = documentIdFromPage(page);
+    await createDocument(page, otherTitle);
+    const otherId = documentIdFromPage(page);
+    await openByHash(page, documentId);
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+
+    await typeEditorLines(page, ["typed while online"]);
+    await expect(page.locator(".conn-status")).toHaveCount(0);
+
+    await page.context().setOffline(true);
+    await expect(page.locator(".conn-status")).toContainText("Offline", { timeout: 30_000 });
+    await typeEditorLines(page, [typedOffline]);
+    await expect
+      .poll(async () => (await offlineBuffer(page, documentId))?.text ?? "")
+      .toContain(typedOffline);
+
+    // Leaving the document unmounts the editor; the undelivered edit has to stay in
+    // the browser. Go back online only after the editor is gone, so the record is
+    // still undelivered when the document mounts again.
+    await openByHash(page, otherId);
+    await expect(page.locator(".doc-title")).toHaveValue(otherTitle);
+    await page.context().setOffline(false);
+
+    // The fresh mount restores the record, and the sync carries it to the server.
+    await openByHash(page, documentId);
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+    await waitForEditorText(page, typedOffline);
+    await expect(page.locator(".conn-status")).toHaveCount(0, { timeout: 30_000 });
+
+    await expect.poll(async () => (await offlineBuffer(page, documentId)) === null).toBe(true);
+    await expect
+      .poll(
+        async () => {
+          const results = await page.evaluate(async (searchTerm) => {
+            const response = await fetch(`/api/search?q=${encodeURIComponent(searchTerm)}`);
+            return response.json();
+          }, typedOffline);
+          return results.results?.some((result) => result.snippet.includes(typedOffline)) ?? false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+  });
+
+  test("discards the offline buffer when the account signs out", async ({ page }) => {
+    test.setTimeout(120_000);
+    const username = uniqueName("e2e_signout_");
+    const title = uniqueName("Signout buffer ");
+    const typedOffline = uniqueName("signoutoffline");
+
+    await register(page, username);
+    await createDocument(page, title);
+    const documentId = documentIdFromPage(page);
+    await typeEditorLines(page, ["typed while online"]);
+    await expect(page.locator(".conn-status")).toHaveCount(0);
+
+    await page.context().setOffline(true);
+    await expect(page.locator(".conn-status")).toContainText("Offline", { timeout: 30_000 });
+    await typeEditorLines(page, [typedOffline]);
+    await expect
+      .poll(async () => (await offlineBuffer(page, documentId))?.text ?? "")
+      .toContain(typedOffline);
+
+    // Signing out works offline — the session is discarded locally either way — and
+    // the undelivered buffer must not survive for the next account.
+    await signOut(page, username);
+    await expect.poll(async () => (await offlineBuffer(page, documentId)) === null).toBe(true);
+  });
 });
 
 test.describe("markdown editor", () => {
