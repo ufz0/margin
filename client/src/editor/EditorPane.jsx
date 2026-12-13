@@ -22,9 +22,6 @@ import { Folder, Download, Image as ImageIcon, Link, Loader, Lock, PanelLeft, Us
 import { downloadMarkdown } from "../lib/download.js";
 import { useCollaboration } from "./useCollaboration.js";
 import { liveMarkdown } from "./livePreview.js";
-import { slashCommands, slashKeyBindings } from "./slashCommands.js";
-import { tableEditing, tableKeyBindings } from "./tableEditing.js";
-import { lineBoundaryBindings } from "./lineBoundaries.js";
 import { clickableLinks } from "./clickableLinks.js";
 import { applyLink, selectionFormats, toggleInlineFormat } from "./formatting.js";
 import { imageUploads, insertImageMarkdown } from "./imageSupport.js";
@@ -477,23 +474,10 @@ export default function EditorPane({
         syntaxHighlighting(markdownHighlightStyle),
         editorTheme,
         // yCollab supplies the collaborative undo manager, so its keymap
-        // replaces CodeMirror's local history keymap. The slash-menu and
-        // table bindings sit before defaultKeymap: both are guarded, and
-        // they must win over its Tab/Enter/arrow handling while active.
-        // lineBoundaryBindings replace defaultKeymap's Home/End for the
-        // same reason the visual hit-test is not trustworthy here.
-        keymap.of([
-          ...searchKeymap,
-          ...yUndoManagerKeymap,
-          ...slashKeyBindings,
-          ...tableKeyBindings,
-          ...lineBoundaryBindings,
-          ...defaultKeymap,
-        ]),
+        // replaces CodeMirror's local history keymap.
+        keymap.of([...searchKeymap, ...yUndoManagerKeymap, ...defaultKeymap]),
         markdown({ base: markdownLanguage, codeLanguages: languages }),
         liveMarkdown(),
-        ...tableEditing(),
-        slashCommands(),
         clickableLinks(),
         imageUploads({
           documentId: doc.id,

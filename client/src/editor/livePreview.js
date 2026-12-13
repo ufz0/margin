@@ -1,15 +1,6 @@
 import { syntaxTree } from "@codemirror/language";
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
-import {
-  activeCellChanged,
-  activeTableCell,
-  addColumn,
-  addRow,
-  cellValue,
-  parseTable,
-  setTableCell,
-} from "./tableEditing.js";
 
 /*
  * Inline markdown renderer for CodeMirror.
@@ -24,6 +15,7 @@ const hide = Decoration.replace({});
 const mutedMark = Decoration.mark({ class: "cm-md-mark" });
 const inlineCode = Decoration.mark({ class: "cm-md-inline-code" });
 const codeInfo = Decoration.mark({ class: "cm-md-code-info" });
+const tablePipe = Decoration.mark({ class: "cm-md-table-pipe" });
 const orderedMark = Decoration.mark({ class: "cm-md-ordered-mark" });
 
 function activeLineSet(state) {
@@ -72,6 +64,32 @@ function linkDecoration(state, node) {
   });
 }
 
+function splitTableRow(line) {
+  let value = line.trim();
+  if (value.startsWith("|")) value = value.slice(1);
+  if (value.endsWith("|")) value = value.slice(0, -1);
+  return value.split("|").map((cell) => cell.trim());
+}
+
+function parseTable(source) {
+  const lines = source
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return { header: [], align: [], rows: [] };
+
+  const header = splitTableRow(lines[0]);
+  const separator = lines.length > 1 ? splitTableRow(lines[1]) : [];
+  const align = header.map((_, index) => {
+    const cell = separator[index] ?? "";
+    if (cell.startsWith(":") && cell.endsWith(":")) return "center";
+    if (cell.endsWith(":")) return "right";
+    return "left";
+  });
+  const rows = lines.slice(2).map(splitTableRow);
+  return { header, align, rows };
+}
+
 class BulletWidget extends WidgetType {
   eq() {
     return true;
@@ -84,31 +102,6 @@ class BulletWidget extends WidgetType {
     bullet.textContent = "•";
     return bullet;
   }
-}
-
-/*
- * Hidden block markers (`##`, `>`, fences, task boxes) vanish from the DOM
- * when the cursor is away from them. An empty replacement would leave no
- * coordinates at all inside its range, and CodeMirror's wrap-aware Home/End
- * hit-tests read those coordinates — a caret at the first visible character
- * could then resolve against the wrong line. A zero-width widget keeps the
- * range measurable while still showing nothing.
- */
-class HiddenMarkerWidget extends WidgetType {
-  eq() {
-    return true;
-  }
-
-  toDOM() {
-    const span = document.createElement("span");
-    span.className = "cm-md-hidden-marker";
-    span.setAttribute("aria-hidden", "true");
-    return span;
-  }
-}
-
-function hiddenMarker(from, to) {
-  return Decoration.replace({ widget: new HiddenMarkerWidget() }).range(from, to);
 }
 
 class RuleWidget extends WidgetType {
@@ -173,21 +166,18 @@ class TaskWidget extends WidgetType {
 }
 
 class TableWidget extends WidgetType {
-  constructor(source, sourceFrom, interactive = true, activeCell = null) {
+  constructor(source, from, interactive = true) {
     super();
     this.source = source;
-    this.sourceFrom = sourceFrom;
+    this.from = from;
     this.interactive = interactive;
-    this.activeCell = activeCell;
   }
 
   eq(other) {
     return (
       other.source === this.source &&
-      other.sourceFrom === this.sourceFrom &&
-      other.interactive === this.interactive &&
-      (other.activeCell?.row ?? null) === (this.activeCell?.row ?? null) &&
-      (other.activeCell?.col ?? null) === (this.activeCell?.col ?? null)
+      other.from === this.from &&
+      other.interactive === this.interactive
     );
   }
 
@@ -195,46 +185,20 @@ class TableWidget extends WidgetType {
     const { header, align, rows } = parseTable(this.source);
     const wrap = document.createElement("div");
     wrap.className = "cm-md-table-widget";
-    // Clicks on the widget must never move the native caret into the
-    // replaced block; cells and handles handle their own input.
-    wrap.addEventListener("mousedown", (event) => {
-      if (!event.defaultPrevented) event.preventDefault();
-    });
-    const scroll = document.createElement("div");
-    scroll.className = "cm-md-table-scroll";
-
-    const isActive = (row, col) =>
-      this.activeCell != null &&
-      this.activeCell.row === row &&
-      this.activeCell.col === col;
-
-    // Clicking a cell puts the cursor on its source range; the widget is
-    // rebuilt from the document on every change, so typing shows up in the
-    // rendered cell right away and the source never appears.
-    const fillCell = (element, text, rowIndex, index) => {
-      element.textContent = plainInline(text);
-      element.style.textAlign = align[index] ?? "left";
-      if (isActive(rowIndex, index)) element.classList.add("is-active-cell");
-      if (this.interactive) {
-        element.title = "Click to edit this cell";
-        element.addEventListener("mousedown", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          view.dispatch({
-            effects: setTableCell.of(cellValue(rowIndex, index, this.sourceFrom)),
-          });
-          view.focus();
-        });
-      }
-    };
+    if (this.interactive) {
+      wrap.tabIndex = 0;
+      wrap.setAttribute("role", "button");
+      wrap.setAttribute("aria-label", "Rendered table. Click to edit the markdown.");
+      wrap.title = "Click to edit this table";
+    }
 
     const table = document.createElement("table");
-    table.setAttribute("aria-label", "Document table");
     const thead = document.createElement("thead");
     const headRow = document.createElement("tr");
     header.forEach((cell, index) => {
       const th = document.createElement("th");
-      fillCell(th, cell, -1, index);
+      th.textContent = plainInline(cell);
+      th.style.textAlign = align[index] ?? "left";
       headRow.append(th);
     });
     thead.append(headRow);
@@ -242,11 +206,12 @@ class TableWidget extends WidgetType {
 
     if (rows.length > 0) {
       const tbody = document.createElement("tbody");
-      rows.forEach((row, rowIndex) => {
+      rows.forEach((row) => {
         const tr = document.createElement("tr");
         header.forEach((_, index) => {
           const td = document.createElement("td");
-          fillCell(td, row[index] ?? "", rowIndex, index);
+          td.textContent = plainInline(row[index] ?? "");
+          td.style.textAlign = align[index] ?? "left";
           tr.append(td);
         });
         tbody.append(tr);
@@ -254,37 +219,23 @@ class TableWidget extends WidgetType {
       table.append(tbody);
     }
 
-    scroll.append(table);
-    wrap.append(scroll);
+    wrap.append(table);
 
+    const edit = () => {
+      view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
+      view.focus();
+    };
     if (this.interactive) {
-      if (this.activeCell) wrap.classList.add("has-active-cell");
-      const addButton = (label, positionClass, run) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = `cm-md-table-add ${positionClass}`;
-        button.setAttribute("aria-label", label);
-        button.title = label;
-        button.textContent = "+";
-        button.addEventListener("mousedown", (event) => {
+      wrap.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        edit();
+      });
+      wrap.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          event.stopPropagation();
-        });
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          run();
-        });
-        return button;
-      };
-      wrap.append(
-        addButton("Add column", "cm-md-table-add-col", () =>
-          addColumn(view, parseTable(this.source), this.sourceFrom),
-        ),
-        addButton("Add row", "cm-md-table-add-row", () =>
-          addRow(view, parseTable(this.source), this.sourceFrom),
-        ),
-      );
+          edit();
+        }
+      });
     }
 
     return wrap;
@@ -343,9 +294,6 @@ class ImageWidget extends WidgetType {
 function buildDecorations(state, focused) {
   const activeLines = focused ? activeLineSet(state) : new Set();
   const interactive = state.field(liveInteractive, false)?.interactive !== false;
-  // Tables stay rendered even while a cell is edited; the active cell
-  // highlight replaces the caret a replacement decoration would hide.
-  const activeCellIdentity = interactive ? activeTableCell(state) : null;
   const ranges = [];
   const lineClasses = new Map();
   let revealed = [];
@@ -404,7 +352,7 @@ function buildDecorations(state, focused) {
         } else {
           let end = node.to;
           if (state.doc.sliceString(end, end + 1) === " ") end += 1;
-          ranges.push(hiddenMarker(node.from, end));
+          ranges.push(hide.range(node.from, end));
         }
         return false;
       }
@@ -425,7 +373,7 @@ function buildDecorations(state, focused) {
           if (cursorAtBlockMarker(state, node)) {
             ranges.push(mutedMark.range(node.from, node.to));
           } else {
-            ranges.push(hiddenMarker(node.from, node.to));
+            ranges.push(hide.range(node.from, node.to));
           }
         } else {
           conceal(node.from, node.to);
@@ -460,7 +408,7 @@ function buildDecorations(state, focused) {
         if (cursorAtBlockMarker(state, node)) {
           ranges.push(mutedMark.range(node.from, node.to));
         } else {
-          ranges.push(hiddenMarker(node.from, node.to));
+          ranges.push(hide.range(node.from, node.to));
         }
         return false;
       }
@@ -522,7 +470,7 @@ function buildDecorations(state, focused) {
           ranges.push(
             showMarker
               ? mutedMark.range(node.from, node.to)
-              : hiddenMarker(node.from, node.to),
+              : hide.range(node.from, node.to),
           );
           return false;
         }
@@ -548,23 +496,25 @@ function buildDecorations(state, focused) {
       }
 
       if (name === "Table") {
+        const active = nodeTouchesLines(state, activeLines, node.from, node.to);
+        if (active) {
+          revealed.push([node.from, node.to]);
+          addLineClasses(node.from, node.to, "cm-md-table-raw");
+          return true;
+        }
         const from = state.doc.lineAt(node.from).from;
         const to = state.doc.lineAt(node.to).to;
-        let activeCell = null;
-        if (activeCellIdentity && activeCellIdentity.from === node.from) {
-          activeCell = { row: activeCellIdentity.row, col: activeCellIdentity.col };
-        }
         ranges.push(
           Decoration.replace({
             block: true,
-            widget: new TableWidget(
-              state.doc.sliceString(node.from, node.to),
-              node.from,
-              interactive,
-              activeCell,
-            ),
+            widget: new TableWidget(state.doc.sliceString(node.from, node.to), from, interactive),
           }).range(from, to),
         );
+        return false;
+      }
+
+      if (name === "TableDelimiter") {
+        ranges.push(tablePipe.range(node.from, node.to));
         return false;
       }
 
@@ -599,12 +549,7 @@ const liveState = StateField.define({
     for (const effect of transaction.effects) {
       if (effect.is(liveFocus)) focused = effect.value;
     }
-    if (
-      transaction.docChanged ||
-      transaction.selection ||
-      focused !== value.focused ||
-      activeCellChanged(transaction)
-    ) {
+    if (transaction.docChanged || transaction.selection || focused !== value.focused) {
       return { focused, decorations: buildDecorations(transaction.state, focused) };
     }
     return value;

@@ -965,17 +965,16 @@ test.describe("markdown editor", () => {
     await expect(page.locator(".cm-md-codeblock").filter({ hasText: "const answer = 42;" })).toBeVisible();
     await expect(page.locator(".cm-md-code-info")).toHaveText("js");
 
-    // Tables render as a table and stay rendered: clicking a cell selects it
-    // for in-place editing instead of revealing the markdown source.
+    // Tables render as a table until you click them, then the source is editable.
     const tableWidget = page.locator(".cm-md-table-widget");
     await expect(tableWidget).toContainText("Name");
     await expect(tableWidget).toContainText("Rows");
     await expect(tableWidget).toContainText("2");
-    await tableWidget.locator("tbody td").first().click();
-    await expect(tableWidget.locator("td.is-active-cell")).toHaveText("Rows");
-    await expect(page.locator(".cm-content")).not.toContainText("| Name | Value |");
-    await page.locator(".cm-md-h2").filter({ hasText: "Details" }).click();
-    await expect(tableWidget).toHaveCount(1);
+    await tableWidget.click();
+    await expect(page.locator(".cm-md-table-widget")).toHaveCount(0);
+    await expect(page.locator(".editor-host .cm-content")).toContainText("| Name | Value |");
+    await page.locator(".cm-md-h2").click();
+    await expect(page.locator(".cm-md-table-widget")).toHaveCount(1);
 
     // Block markers stay hidden while editing. The line start reveals them so
     // heading levels and list markers remain editable.
@@ -1029,79 +1028,6 @@ test.describe("markdown editor", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark", { timeout: 15_000 });
     await expect(page.locator(".doc-title")).toHaveValue(title, { timeout: 15_000 });
     await expect(page.locator(".cm-md-h1").filter({ hasText: title })).not.toContainText("#");
-  });
-
-  test("inserts a table with a slash command and edits cells in place", async ({ page }) => {
-    test.setTimeout(90_000);
-    const username = uniqueName("e2e_table_");
-    const title = uniqueName("Table slash ");
-
-    await register(page, username);
-    await createDocument(page, title);
-
-    // Typing "/" on an empty line opens the command menu, filtered as you type.
-    await focusEditorEnd(page);
-    await page.keyboard.type("/tabl");
-    const menu = page.locator(".cm-slash-menu");
-    await expect(menu).toBeVisible();
-    await expect(menu.getByRole("option")).toContainText("Table");
-    await page.keyboard.type("e");
-    await page.keyboard.press("Enter");
-    await expect(menu).toBeHidden();
-
-    const widget = page.locator(".cm-md-table-widget");
-    await expect(widget).toHaveCount(1);
-    await expect(widget.locator("thead th")).toHaveCount(2);
-    await expect(widget.locator("tbody tr")).toHaveCount(1);
-
-    // The markdown source never appears while editing.
-    await expect(page.locator(".cm-content")).not.toContainText("|");
-
-    // The caret lands in the first cell; typing fills it and renders in place.
-    // Real keystrokes, not insertText: native text insertion follows the DOM
-    // caret, which a replacement decoration cannot place inside a cell.
-    await page.keyboard.type("Name");
-    await expect(widget.locator("thead th").first()).toHaveText("Name");
-
-    // Tab moves to the next cell and replaces its content.
-    await page.keyboard.press("Tab");
-    await page.keyboard.type("Age");
-    await expect(widget.locator("thead th").nth(1)).toHaveText("Age");
-
-    // Clicking a cell selects it; typing replaces the selection in place.
-    await widget.locator("tbody td").first().click();
-    await page.keyboard.type("42");
-    await expect(widget.locator("tbody td").first()).toHaveText("42");
-
-    // Enter on the last cell is consumed instead of splitting the table apart.
-    await page.keyboard.press("Enter");
-    await expect(widget.locator("tbody tr")).toHaveCount(1);
-    await expect(page.locator(".cm-content")).not.toContainText("|");
-  });
-
-  test("grows a table with the add handles", async ({ page }) => {
-    test.setTimeout(90_000);
-    const username = uniqueName("e2e_grow_");
-    const title = uniqueName("Table grow ");
-
-    await register(page, username);
-    await createDocument(page, title);
-    await typeEditorLines(page, ["/table"]);
-
-    const widget = page.locator(".cm-md-table-widget");
-    await expect(widget).toHaveCount(1);
-    await expect(widget.locator("thead th")).toHaveCount(2);
-
-    // The handles appear while the table is hovered or a cell is active.
-    const addColumn = widget.getByRole("button", { name: "Add column" });
-    const addRow = widget.getByRole("button", { name: "Add row" });
-    await widget.hover();
-    await addColumn.click();
-    await expect(widget.locator("thead th")).toHaveCount(3);
-
-    await widget.hover();
-    await addRow.click();
-    await expect(widget.locator("tbody tr")).toHaveCount(2);
   });
 });
 
