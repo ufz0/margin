@@ -393,6 +393,8 @@ test.describe("workspace tree", () => {
     const username = uniqueName("e2e_pin_");
     const title = uniqueName("Pinned doc ");
     const folderName = uniqueName("Pinned folder ");
+    const nestedFolder = uniqueName("Nested folder ");
+    const nestedDoc = uniqueName("Nested doc ");
 
     await register(page, username);
     await createDocument(page, title);
@@ -412,6 +414,30 @@ test.describe("workspace tree", () => {
       return menu;
     };
 
+    // Something to pin along with the folder, so the section has to show more
+    // than the folder row itself.
+    const createInside = async (kind, name) => {
+      const menu = await openMenu(folderName);
+      await menu
+        .getByRole("menuitem", {
+          name: kind === "folder" ? "New folder here" : "New document here",
+        })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: kind === "folder" ? "New folder" : "New document",
+      });
+      await expect(dialog).toBeVisible();
+      await dialog.getByLabel(kind === "folder" ? "Name" : "Title").fill(name);
+      await dialog
+        .getByRole("button", { name: kind === "folder" ? "Create folder" : "Create document" })
+        .click();
+      await dialog.waitFor({ state: "hidden", timeout: 10_000 });
+      await page.waitForTimeout(300);
+    };
+
+    await createInside("folder", nestedFolder);
+    await createInside("document", nestedDoc);
+
     // The icon is part of the contract: pinning has to change it, not just the label.
     const iconMarkup = (item) => item.locator(".menu-icon svg").evaluate((svg) => svg.innerHTML);
 
@@ -429,7 +455,22 @@ test.describe("workspace tree", () => {
     await expect(pinned).toBeVisible();
     await expect(pinned.locator(".sidebar-section-title")).toHaveText("Pinned");
     // Folders are listed before documents.
-    await expect(pinned.locator(".tree-label")).toHaveText([folderName, title]);
+    await expect(pinned.locator(".tree-label")).toContainText([folderName, title]);
+
+    // A pinned folder carries its contents with it, and the row toggles them.
+    const pinnedLabels = pinned.locator(".tree-label");
+    const pinnedFolder = pinned.locator(".tree-row.tree-folder").first();
+    await expect(pinnedFolder).toBeVisible();
+    if (
+      (await pinnedFolder.locator(".tree-row-main").getAttribute("aria-expanded")) !== "true"
+    ) {
+      await pinnedFolder.locator(".tree-row-main").click();
+    }
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
+    await pinnedFolder.locator(".tree-row-main").click();
+    await expect(pinnedLabels).toHaveText([folderName, title]);
+    await pinnedFolder.locator(".tree-row-main").click();
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
 
     // The pinned document's own menu now offers Unpin with a different icon.
     menu = await openMenu(title);
@@ -445,7 +486,7 @@ test.describe("workspace tree", () => {
     await expect(heading).toHaveAttribute("aria-expanded", "false");
     await expect(pinned.locator(".tree-label")).toHaveCount(0);
     await heading.click();
-    await expect(pinned.locator(".tree-label")).toHaveCount(2);
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
 
     // Unpinning both empties the section away.
     menu = await openMenu(title);

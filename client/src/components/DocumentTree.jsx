@@ -437,12 +437,16 @@ function DocumentRow({
  * rather than opening, and neither kind is dragged from here — the row in the
  * tree is still the drag source.
  */
-export function PinnedRow({
+function PinnedRow({
   item,
   kind,
+  depth,
   currentUserId,
   menuOpenKey,
   expanded,
+  active,
+  hasContents,
+  controlledById,
   dragging,
   onActivate,
   onOpenRowMenu,
@@ -455,19 +459,25 @@ export function PinnedRow({
   const restricted = item.visibility === "restricted";
   const restrictedLabel = isFolder ? "Restricted folder" : "Restricted document";
   const ownedLabel = isFolder ? "You own this folder" : "You own this document";
+  const indent = Math.min(depth, 6) * 14;
 
   return (
     <li className="tree-item">
       <div
         className={`tree-row ${isFolder ? "tree-folder" : "tree-doc"}${
-          menuOpenKey === menuKey ? " is-menu-open" : ""
-        }${owned ? " is-owned" : ""}${dragging ? " is-dragging" : ""}`}
+          active ? " is-active" : ""
+        }${menuOpenKey === menuKey ? " is-menu-open" : ""}${owned ? " is-owned" : ""}${
+          dragging ? " is-dragging" : ""
+        }`}
+        style={{ "--tree-indent": `${indent}px` }}
       >
         <button
           type="button"
           className="tree-row-main"
           onClick={onActivate}
+          aria-current={active ? "page" : undefined}
           aria-expanded={isFolder ? expanded : undefined}
+          aria-controls={isFolder && hasContents ? controlledById : undefined}
           title={label}
         >
           {isFolder ? (
@@ -515,6 +525,141 @@ export function PinnedRow({
         </button>
       </div>
     </li>
+  );
+}
+
+/**
+ * A pinned folder and everything under it. The subtree shares the tree's
+ * expansion state, so opening a folder here opens it there too.
+ */
+function PinnedFolderNode({
+  folder,
+  depth,
+  treeData,
+  expandedFolders,
+  activeDocumentId,
+  currentUserId,
+  menuOpenKey,
+  draggingDocumentId,
+  draggingFolderId,
+  onToggleFolder,
+  onOpenDocument,
+  onOpenRowMenu,
+}) {
+  const id = String(folder.id);
+  const expanded = expandedFolders.has(id);
+  const childFolders = treeData.childrenByFolder.get(id) ?? [];
+  const childDocuments = treeData.documentsByFolder.get(id) ?? [];
+  const hasContents = childFolders.length > 0 || childDocuments.length > 0;
+  // Namespaced away from the tree's own group ids, which use the same folder.
+  const groupId = `sidebar-pinned-children-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+
+  return (
+    <li className="tree-item">
+      <PinnedRow
+        item={folder}
+        kind="folder"
+        depth={depth}
+        currentUserId={currentUserId}
+        menuOpenKey={menuOpenKey}
+        expanded={expanded}
+        hasContents={hasContents}
+        controlledById={groupId}
+        dragging={draggingFolderId === id}
+        onActivate={() => onToggleFolder(folder.id)}
+        onOpenRowMenu={onOpenRowMenu}
+      />
+      {expanded && hasContents ? (
+        <ul className="tree-list" id={groupId}>
+          {childFolders.map((child) => (
+            <PinnedFolderNode
+              key={child.id}
+              folder={child}
+              depth={depth + 1}
+              treeData={treeData}
+              expandedFolders={expandedFolders}
+              activeDocumentId={activeDocumentId}
+              currentUserId={currentUserId}
+              menuOpenKey={menuOpenKey}
+              draggingDocumentId={draggingDocumentId}
+              draggingFolderId={draggingFolderId}
+              onToggleFolder={onToggleFolder}
+              onOpenDocument={onOpenDocument}
+              onOpenRowMenu={onOpenRowMenu}
+            />
+          ))}
+          {childDocuments.map((document) => (
+            <PinnedRow
+              key={document.id}
+              item={document}
+              kind="document"
+              depth={depth + 1}
+              currentUserId={currentUserId}
+              menuOpenKey={menuOpenKey}
+              active={activeDocumentId != null && String(activeDocumentId) === String(document.id)}
+              dragging={draggingDocumentId === String(document.id)}
+              onActivate={() => onOpenDocument(document.id)}
+              onOpenRowMenu={onOpenRowMenu}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+/**
+ * The sidebar's Pinned section: pinned folders with their contents, then the
+ * pinned documents that sit outside them.
+ */
+export function PinnedList({
+  treeData,
+  pinnedFolders,
+  pinnedDocuments,
+  expandedFolders,
+  activeDocumentId,
+  currentUserId,
+  menuOpenKey,
+  draggingDocumentId,
+  draggingFolderId,
+  onToggleFolder,
+  onOpenDocument,
+  onOpenRowMenu,
+}) {
+  return (
+    <ul className="tree-list sidebar-pinned-list" id="sidebar-pinned-list">
+      {pinnedFolders.map((folder) => (
+        <PinnedFolderNode
+          key={folder.id}
+          folder={folder}
+          depth={0}
+          treeData={treeData}
+          expandedFolders={expandedFolders}
+          activeDocumentId={activeDocumentId}
+          currentUserId={currentUserId}
+          menuOpenKey={menuOpenKey}
+          draggingDocumentId={draggingDocumentId}
+          draggingFolderId={draggingFolderId}
+          onToggleFolder={onToggleFolder}
+          onOpenDocument={onOpenDocument}
+          onOpenRowMenu={onOpenRowMenu}
+        />
+      ))}
+      {pinnedDocuments.map((document) => (
+        <PinnedRow
+          key={document.id}
+          item={document}
+          kind="document"
+          depth={0}
+          currentUserId={currentUserId}
+          menuOpenKey={menuOpenKey}
+          active={activeDocumentId != null && String(activeDocumentId) === String(document.id)}
+          dragging={draggingDocumentId === String(document.id)}
+          onActivate={() => onOpenDocument(document.id)}
+          onOpenRowMenu={onOpenRowMenu}
+        />
+      ))}
+    </ul>
   );
 }
 

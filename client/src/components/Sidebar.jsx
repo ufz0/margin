@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DocumentTree, {
-  PinnedRow,
+  PinnedList,
   buildSidebarTree,
   documentDisplayTitle,
   folderDisplayName,
@@ -219,13 +219,7 @@ export default function Sidebar({
 
   // Folders first, then documents, each in the order it was pinned — the same
   // order the tree itself uses for root folders and root documents.
-  const pinnedItems = useMemo(
-    () => [
-      ...treeData.pinnedFolders.map((folder) => ({ kind: "folder", item: folder })),
-      ...treeData.pinnedDocuments.map((document) => ({ kind: "document", item: document })),
-    ],
-    [treeData.pinnedFolders, treeData.pinnedDocuments],
-  );
+  const pinnedCount = treeData.pinnedFolders.length + treeData.pinnedDocuments.length;
 
   const username = user?.username ?? "Signed in";
   const initial = String(user?.username ?? "?").trim().charAt(0).toUpperCase() || "?";
@@ -1270,7 +1264,7 @@ export default function Sidebar({
         </form>
 
         <div className="sidebar-main">
-          {pinnedItems.length > 0 && !isSearching ? (
+          {pinnedCount > 0 && !isSearching ? (
             <div className="sidebar-pinned">
               <div className="sidebar-section-head">
                 <h2 className="sidebar-section-title">
@@ -1290,28 +1284,20 @@ export default function Sidebar({
                 </h2>
               </div>
               {pinnedCollapsed ? null : (
-                <ul className="tree-list sidebar-pinned-list" id="sidebar-pinned-list">
-                  {pinnedItems.map(({ kind, item }) => (
-                    <PinnedRow
-                      key={`pinned-${kind}-${item.id}`}
-                      item={item}
-                      kind={kind}
-                      currentUserId={user?.id}
-                      menuOpenKey={rowMenu?.key ?? null}
-                      expanded={expandedFolders.has(String(item.id))}
-                      dragging={
-                        (kind === "folder" ? draggingFolderId : draggingDocumentId) ===
-                        String(item.id)
-                      }
-                      onActivate={
-                        kind === "folder"
-                          ? () => toggleFolder(item.id)
-                          : () => onOpenDocument(item.id)
-                      }
-                      onOpenRowMenu={handleOpenRowMenu}
-                    />
-                  ))}
-                </ul>
+                <PinnedList
+                  treeData={treeData}
+                  pinnedFolders={treeData.pinnedFolders}
+                  pinnedDocuments={treeData.pinnedDocuments}
+                  expandedFolders={expandedFolders}
+                  activeDocumentId={activeDocumentId}
+                  currentUserId={user?.id}
+                  menuOpenKey={rowMenu?.key ?? null}
+                  draggingDocumentId={draggingDocumentId}
+                  draggingFolderId={draggingFolderId}
+                  onToggleFolder={toggleFolder}
+                  onOpenDocument={onOpenDocument}
+                  onOpenRowMenu={handleOpenRowMenu}
+                />
               )}
             </div>
           ) : null}
