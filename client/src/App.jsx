@@ -3,10 +3,12 @@ import { useAuth } from "./context/AuthContext.jsx";
 import { useWorkspace } from "./hooks/useWorkspace.js";
 import AuthPage from "./pages/AuthPage.jsx";
 import AdminSettings from "./pages/AdminSettings.jsx";
+import PasswordSetupPage from "./pages/PasswordSetupPage.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import EmptyState from "./components/EmptyState.jsx";
 import EditorPane from "./editor/EditorPane.jsx";
 import PublicDocumentPage, { publicDocumentId } from "./pages/PublicDocumentPage.jsx";
+import { clearAllOfflineRecords } from "./editor/offlineStorage.js";
 import { LogoMark } from "./components/Icons.jsx";
 
 const MOBILE_BREAKPOINT = "(max-width: 900px)";
@@ -25,12 +27,14 @@ function initialTheme() {
 export default function App() {
   const {
     user,
+    isOwner,
     loading: authLoading,
     busy,
     error,
     login,
     register,
     logout,
+    updateUser,
     clearError,
     authConfig,
   } = useAuth();
@@ -45,7 +49,11 @@ export default function App() {
   const autoOpened = useRef(false);
   const publicId = publicDocumentId();
 
-  const workspace = useWorkspace(Boolean(user) && !publicId);
+  // Accounts created by an administrator stay on a temporary password until
+  // they set their own; the workspace stays closed for them.
+  const pendingPassword = Boolean(user?.mustChangePassword);
+
+  const workspace = useWorkspace(Boolean(user) && !publicId && !pendingPassword);
   const { tree, loading: treeLoading } = workspace;
 
   useEffect(() => {
@@ -182,6 +190,19 @@ export default function App() {
     window.history.replaceState(null, "", window.location.pathname);
   }, [logout]);
 
+  // The offline buffer is per document but not per user: when the signed-in account
+  // goes away or changes, discard the records so the next account can never restore
+  // the previous user's undelivered text. This covers explicit sign-out and the
+  // 401 path alike; the first resolution of `user` after a page load must not clear,
+  // or undelivered records would die before the same user signs back in.
+  const previousUserId = useRef(null);
+  useEffect(() => {
+    const currentId = user?.id ?? null;
+    const previous = previousUserId.current;
+    previousUserId.current = currentId;
+    if (previous && previous !== currentId) void clearAllOfflineRecords();
+  }, [user]);
+
   useEffect(() => {
     if (!user?.isAdmin) setAdminOpen(false);
   }, [user]);
@@ -221,11 +242,22 @@ export default function App() {
     );
   }
 
+  if (pendingPassword) {
+    return (
+      <PasswordSetupPage
+        user={user}
+        onComplete={updateUser}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
   return (
     <div className={`app-shell${sidebarOpen ? "" : " sidebar-closed"}`}>
       <Sidebar
         open={sidebarOpen}
         user={user}
+        isOwner={isOwner}
         tree={tree}
         activeDocumentId={activeId}
         theme={theme}
@@ -244,6 +276,8 @@ export default function App() {
         onMoveFolder={workspace.moveFolder}
         onRefreshTree={workspace.refresh}
         onSignOut={handleSignOut}
+        onUpdateUser={updateUser}
+        onAccountDeleted={handleSignOut}
       />
 
       <main className="app-main">

@@ -1,7 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Router } from "express";
 import { COOKIE_SECURE } from "./config.js";
-import { getDb, getSelfSignupEnabled, hashSessionToken, toUser } from "./db.js";
+import {
+  getDb,
+  getSelfSignupEnabled,
+  getWorkspaceOwnerId,
+  hashSessionToken,
+  toUser,
+} from "./db.js";
 import { HttpError } from "./errors.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 import { createFailureLimiter } from "./rateLimit.js";
@@ -23,6 +29,13 @@ const loginAttempts = createFailureLimiter({
 const registrationAttempts = createFailureLimiter({
   limit: 100,
   windowMs: 10 * 60 * 1000,
+});
+// Password confirmations on the self-service account routes, keyed per account
+// and address so a stolen session cannot grind the password to lock the owner
+// out or take the account over.
+const credentialFailures = createFailureLimiter({
+  limit: 10,
+  windowMs: 15 * 60 * 1000,
 });
 // Generated at startup so the first probe for an unknown username does not
 // stand out as slower than later ones.
@@ -97,7 +110,7 @@ export function getUserForSession(token) {
 
   const row = getDb()
     .prepare(
-      `SELECT u.id, u.username, u.color, u.is_admin, u.is_disabled, u.created_at, s.expires_at
+      `SELECT u.id, u.username, u.color, u.is_admin, u.is_disabled, u.must_change_password, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`,
@@ -126,6 +139,15 @@ export function createSession(userId) {
     .run(hashSessionToken(token), userId, now, now + SESSION_TTL_MS);
   // Only the digest is persisted; the raw token exists solely in the cookie.
   return token;
+}
+
+/** Fresh user row for responses that must reflect a change made in this request. */
+function loadUserRow(userId) {
+  return getDb()
+    .prepare(
+      "SELECT id, username, color, is_admin, is_disabled, must_change_password, created_at FROM users WHERE id = ?",
+    )
+    .get(userId);
 }
 
 export function deleteSession(token) {
@@ -244,6 +266,8 @@ authRouter.post("/register", async (req, res) => {
     color: pickUserColor(),
     isAdmin: false,
     disabled: false,
+    // Self-signup sets the account's own password from the start.
+    mustChangePassword: false,
     createdAt: Date.now(),
   };
 
@@ -286,7 +310,7 @@ authRouter.post("/register", async (req, res) => {
   }
 
   setSessionCookie(res, createSession(user.id), req.secure);
-  res.status(201).json({ user });
+  res.status(201).json({ user, isOwner: getWorkspaceOwnerId() === user.id });
 });
 
 authRouter.post("/login", async (req, res) => {
@@ -320,7 +344,7 @@ authRouter.post("/login", async (req, res) => {
 
   const row = getDb()
     .prepare(
-      `SELECT id, username, username_lower, password_salt, password_hash, color, is_admin, is_disabled, created_at
+      `SELECT id, username, username_lower, password_salt, password_hash, color, is_admin, is_disabled, must_change_password, created_at
        FROM users WHERE username_lower = ?`,
     )
     .get(rawUsername.trim().toLowerCase());
@@ -346,7 +370,7 @@ authRouter.post("/login", async (req, res) => {
   loginFailures.clear(failureKey);
   const user = toUser(row);
   setSessionCookie(res, createSession(user.id), req.secure);
-  res.json({ user });
+  res.json({ user, isOwner: getWorkspaceOwnerId() === user.id });
 });
 
 authRouter.post("/logout", requireAuth, async (req, res) => {
@@ -365,5 +389,157 @@ authRouter.post("/logout", requireAuth, async (req, res) => {
 });
 
 authRouter.get("/me", requireAuth, (req, res) => {
-  res.json({ user: req.user });
+  res.json({ user: req.user, isOwner: getWorkspaceOwnerId() === req.user.id });
+});
+
+// Self-service account management. These routes act on the signed-in account
+// only; admins manage other accounts through /api/admin/users.
+
+authRouter.post("/password", requireAuth, async (req, res) => {
+  const currentPassword = req.body?.currentPassword;
+  if (
+    typeof currentPassword !== "string" ||
+    currentPassword.length === 0 ||
+    currentPassword.length > MAX_LOGIN_PASSWORD_LENGTH
+  ) {
+    throw new HttpError(400, "Enter your current password.");
+  }
+  const newPassword = validateNewPassword(req.body?.newPassword);
+  if (newPassword === currentPassword) {
+    throw new HttpError(
+      400,
+      "Your new password must be different from your current one.",
+    );
+  }
+
+  const db = getDb();
+  const row = db
+    .prepare("SELECT password_salt, password_hash FROM users WHERE id = ?")
+    .get(req.user.id);
+  // The session can outlive its user only if the account was deleted while
+  // this request was in flight; treat that as a signed-out session.
+  if (!row) {
+    deleteSession(req.sessionToken);
+    throw new HttpError(401, "Not signed in");
+  }
+
+  const credentialKey = `${clientAddress(req)}:${req.user.id}`;
+  if (credentialFailures.isBlocked(credentialKey)) {
+    throw new HttpError(429, "Too many password attempts. Wait a few minutes and try again.");
+  }
+  const valid = await verifyPassword(
+    currentPassword,
+    row.password_salt,
+    row.password_hash,
+  );
+  if (!valid) {
+    credentialFailures.recordFailure(credentialKey);
+    throw new HttpError(403, "Your current password is incorrect.");
+  }
+  credentialFailures.clear(credentialKey);
+
+  const { salt, hash } = await hashPassword(newPassword);
+  db.prepare(
+    "UPDATE users SET password_salt = ?, password_hash = ?, must_change_password = 0 WHERE id = ?",
+  ).run(salt, hash, req.user.id);
+
+  // Every other session was authenticated with the old password, so it is
+  // revoked. The current session stays signed in.
+  db.prepare("DELETE FROM sessions WHERE user_id = ? AND token <> ?").run(
+    req.user.id,
+    hashSessionToken(req.sessionToken),
+  );
+  try {
+    // Imported lazily to avoid module cycles between auth, collaboration and events.
+    const { closeEventStreams } = await import("./events.js");
+    closeEventStreams({ userId: req.user.id, exceptToken: req.sessionToken });
+  } catch (error) {
+    console.error(`[auth] Could not close live feeds: ${error.message}`);
+  }
+
+  res.json({ user: toUser(loadUserRow(req.user.id)) });
+});
+
+authRouter.patch("/username", requireAuth, (req, res) => {
+  const username = validateUsername(req.body?.username);
+  const db = getDb();
+  try {
+    db.prepare("UPDATE users SET username = ?, username_lower = ? WHERE id = ?").run(
+      username,
+      username.toLowerCase(),
+      req.user.id,
+    );
+  } catch (error) {
+    if (/UNIQUE constraint failed/i.test(error.message)) {
+      throw new HttpError(409, "That username is already taken.");
+    }
+    throw error;
+  }
+  res.json({ user: toUser(loadUserRow(req.user.id)) });
+});
+
+authRouter.delete("/account", requireAuth, async (req, res) => {
+  const db = getDb();
+  const ownerId = getWorkspaceOwnerId(db);
+  if (ownerId === req.user.id) {
+    throw new HttpError(403, "The workspace owner can't delete their own account.");
+  }
+
+  const password = req.body?.password;
+  if (typeof password !== "string" || password.length === 0) {
+    throw new HttpError(400, "Enter your password to confirm.");
+  }
+  const row = db
+    .prepare("SELECT password_salt, password_hash FROM users WHERE id = ?")
+    .get(req.user.id);
+  const credentialKey = `${clientAddress(req)}:${req.user.id}`;
+  if (credentialFailures.isBlocked(credentialKey)) {
+    throw new HttpError(429, "Too many password attempts. Wait a few minutes and try again.");
+  }
+  if (!row || !(await verifyPassword(password, row.password_salt, row.password_hash))) {
+    credentialFailures.recordFailure(credentialKey);
+    throw new HttpError(403, "Your password is incorrect.");
+  }
+  credentialFailures.clear(credentialKey);
+
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    // Shared content stays in the workspace. Like an admin deletion, folders
+    // and documents move to a surviving account, and transferred documents go
+    // back to being private until their new owner shares them.
+    db.prepare("UPDATE folders SET created_by = ? WHERE created_by = ?").run(
+      ownerId,
+      req.user.id,
+    );
+    db.prepare(
+      "UPDATE documents SET created_by = ?, public_share = 0 WHERE created_by = ?",
+    ).run(ownerId, req.user.id);
+    // Sessions, folder and document access rows cascade with the user.
+    db.prepare("DELETE FROM users WHERE id = ?").run(req.user.id);
+    db.exec("COMMIT");
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // The transaction may already have been rolled back by SQLite.
+    }
+    throw error;
+  }
+
+  try {
+    const { closeUserConnections } = await import("./collab.js");
+    closeUserConnections(req.user.id, "Account deleted");
+  } catch (error) {
+    console.error(`[auth] Could not close live connections: ${error.message}`);
+  }
+  try {
+    const { closeEventStreams, notifyWorkspaceChanged } = await import("./events.js");
+    closeEventStreams({ userId: req.user.id });
+    notifyWorkspaceChanged({ reason: "account-deleted", userId: req.user.id });
+  } catch (error) {
+    console.error(`[auth] Could not notify workspace: ${error.message}`);
+  }
+
+  clearSessionCookie(res, req.secure);
+  res.status(204).end();
 });

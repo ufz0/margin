@@ -50,9 +50,10 @@ function pointRect(point) {
 /**
  * A portal menu positioned from an anchor element or a pointer position.
  * Shared `.menu` primitives keep the visual language consistent with the rest
- * of the app.
+ * of the app. An optional header renders context above the items; it sits
+ * outside the `role="menu"` element so the menu semantics stay clean.
  */
-export default function SidebarMenu({ anchorEl, anchorPoint, label, items, onClose }) {
+export default function SidebarMenu({ anchorEl, anchorPoint, label, items, header, onClose }) {
   const menuRef = useRef(null);
   const [position, setPosition] = useState(() => {
     const rect = anchorPoint
@@ -146,19 +147,20 @@ export default function SidebarMenu({ anchorEl, anchorPoint, label, items, onClo
     <div
       ref={menuRef}
       className="menu sidebar-menu"
-      role="menu"
-      aria-label={label}
       style={{ top: position.top, left: position.left }}
       onKeyDown={handleKeyNavigation}
       onBlur={handleBlur}
     >
-      {items.map((item) =>
-        item.separator ? (
-          <div key={item.key} className="menu-sep" role="separator" />
-        ) : (
-          <MenuButton key={item.key} item={item} onSelect={handleSelect} />
-        ),
-      )}
+      {header ? <div className="sidebar-menu-header">{header}</div> : null}
+      <div role="menu" aria-label={label}>
+        {items.map((item) =>
+          item.separator ? (
+            <div key={item.key} className="menu-sep" role="separator" />
+          ) : (
+            <MenuButton key={item.key} item={item} onSelect={handleSelect} />
+          ),
+        )}
+      </div>
     </div>,
     document.body,
   );

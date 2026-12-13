@@ -6,6 +6,7 @@ import DocumentTree, {
   getAncestorFolderIds,
 } from "./DocumentTree.jsx";
 import AccessDialog from "./AccessDialog.jsx";
+import AccountDialog from "./AccountDialog.jsx";
 import SidebarDialogs from "./SidebarDialogs.jsx";
 import SidebarMenu from "./SidebarMenu.jsx";
 import {
@@ -14,6 +15,7 @@ import {
   FileText,
   FolderPlus,
   Loader,
+  Lock,
   LogOut,
   LogoMark,
   Moon,
@@ -35,6 +37,14 @@ import "./sidebar.css";
 
 const EXPANDED_STORAGE_KEY = "margin-sidebar-expanded";
 const MOBILE_QUERY = "(max-width: 900px)";
+
+function formatMemberSince(timestamp) {
+  if (!timestamp) return "";
+  return new Date(timestamp).toLocaleDateString(undefined, {
+    month: "short",
+    year: "numeric",
+  });
+}
 
 /** Lowercased search terms in the order the server matched them. */
 function searchTerms(query) {
@@ -120,6 +130,7 @@ function hasDraggedFiles(event) {
 export default function Sidebar({
   open,
   user,
+  isOwner,
   tree,
   activeDocumentId,
   onOpenDocument,
@@ -134,6 +145,8 @@ export default function Sidebar({
   onMoveFolder,
   onRefreshTree,
   onSignOut,
+  onUpdateUser,
+  onAccountDeleted,
   onOpenAdmin,
   theme,
   onToggleTheme,
@@ -141,6 +154,7 @@ export default function Sidebar({
 }) {
   const [expandedFolders, setExpandedFolders] = useState(loadExpandedFolders);
   const [dialog, setDialog] = useState(null);
+  const [accountDialog, setAccountDialog] = useState(null);
   const [rowMenu, setRowMenu] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
   const [folderAccess, setFolderAccess] = useState(null);
@@ -159,6 +173,7 @@ export default function Sidebar({
   const newDocumentRef = useRef(null);
   const searchInputRef = useRef(null);
   const sidebarRef = useRef(null);
+  const accountButtonRef = useRef(null);
   const drawerReturnFocusRef = useRef(null);
 
   const treeData = useMemo(
@@ -257,7 +272,7 @@ export default function Sidebar({
     if (!open) return undefined;
     const handleKeyDown = (event) => {
       if (event.key !== "Escape") return;
-      if (dialog || rowMenu || contextMenu || accountMenuAnchor) return;
+      if (dialog || accountDialog || rowMenu || contextMenu || accountMenuAnchor) return;
       if (window.matchMedia(MOBILE_QUERY).matches) {
         event.preventDefault();
         onClose?.();
@@ -265,7 +280,7 @@ export default function Sidebar({
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose, dialog, rowMenu, contextMenu, accountMenuAnchor]);
+  }, [open, onClose, dialog, accountDialog, rowMenu, contextMenu, accountMenuAnchor]);
 
   // "/" opens the search field unless a text field or the editor already has focus.
   useEffect(() => {
@@ -336,7 +351,7 @@ export default function Sidebar({
     const handleTab = (event) => {
       if (event.key !== "Tab") return;
       if (!window.matchMedia(MOBILE_QUERY).matches) return;
-      if (dialog || rowMenu || contextMenu || accountMenuAnchor) return;
+      if (dialog || accountDialog || rowMenu || contextMenu || accountMenuAnchor) return;
       const root = sidebarRef.current;
       if (!root) return;
 
@@ -365,7 +380,7 @@ export default function Sidebar({
 
     document.addEventListener("keydown", handleTab, true);
     return () => document.removeEventListener("keydown", handleTab, true);
-  }, [open, dialog, rowMenu, contextMenu, accountMenuAnchor]);
+  }, [open, dialog, accountDialog, rowMenu, contextMenu, accountMenuAnchor]);
 
   const expandFolders = useCallback((ids) => {
     if (!ids || ids.length === 0) return;
@@ -414,6 +429,25 @@ export default function Sidebar({
     const target =
       trigger && trigger.isConnected ? trigger : newDocumentRef.current ?? null;
     focusSoon(target);
+  }, []);
+
+  const openAccountDialog = useCallback((type) => {
+    dialogTriggerRef.current = accountButtonRef.current;
+    setRowMenu(null);
+    setContextMenu(null);
+    setAccountMenuAnchor(null);
+    setAccountDialog(type);
+  }, []);
+
+  const closeAccountDialog = useCallback(() => {
+    const trigger = dialogTriggerRef.current;
+    dialogTriggerRef.current = null;
+    setAccountDialog(null);
+    focusSoon(
+      trigger && trigger.isConnected
+        ? trigger
+        : accountButtonRef.current ?? null,
+    );
   }, []);
 
   const handleCreateDocument = useCallback(
@@ -901,6 +935,32 @@ export default function Sidebar({
   const accountMenuItems = useMemo(() => {
     const ThemeIcon = isDark ? Moon : Sun;
     return [
+      {
+        key: "change-username",
+        label: "Change username",
+        icon: Pencil,
+        onSelect: () => openAccountDialog("username"),
+      },
+      {
+        key: "change-password",
+        label: "Change password",
+        icon: Lock,
+        onSelect: () => openAccountDialog("password"),
+      },
+      // The workspace owner is the first account; it may not delete itself.
+      ...(isOwner
+        ? []
+        : [
+            { key: "account-separator", separator: true },
+            {
+              key: "delete-account",
+              label: "Delete account",
+              icon: Trash,
+              danger: true,
+              onSelect: () => openAccountDialog("delete"),
+            },
+          ]),
+      { key: "workspace-separator", separator: true },
       ...(user?.isAdmin
         ? [
             {
@@ -933,7 +993,47 @@ export default function Sidebar({
         },
       },
     ];
-  }, [isDark, themeLabel, onToggleTheme, onSignOut, onOpenAdmin, user?.isAdmin, accountMenuAnchor]);
+  }, [
+    isDark,
+    themeLabel,
+    onToggleTheme,
+    onSignOut,
+    onOpenAdmin,
+    user?.isAdmin,
+    isOwner,
+    openAccountDialog,
+    accountMenuAnchor,
+  ]);
+
+  const accountMenuHeader = useMemo(() => {
+    if (!user) return null;
+    const memberSince = formatMemberSince(user.createdAt);
+    return (
+      <div className="sidebar-menu-account">
+        <span
+          className="avatar sm"
+          style={user.color ? { backgroundColor: user.color } : undefined}
+          aria-hidden="true"
+        >
+          {initial}
+        </span>
+        <span className="sidebar-menu-account-text">
+          <span className="sidebar-menu-account-name truncate">{username}</span>
+          <span className="sidebar-menu-account-meta">
+            {user.isAdmin ? (
+              <span className="sidebar-menu-account-role">
+                <Shield size={10} aria-hidden="true" />
+                Admin
+              </span>
+            ) : (
+              <span>Member</span>
+            )}
+            {memberSince ? <span>Joined {memberSince}</span> : null}
+          </span>
+        </span>
+      </div>
+    );
+  }, [user, username, initial]);
 
   const rowMenuLabel = rowMenu?.kind === "folder" ? "Folder actions" : "Document actions";
   const dialogKey = dialog
@@ -1203,6 +1303,7 @@ export default function Sidebar({
         <footer className="sidebar-footer">
           <div className="sidebar-account-row">
             <button
+              ref={accountButtonRef}
               type="button"
               className="sidebar-account"
               onClick={toggleAccountMenu}
@@ -1277,8 +1378,20 @@ export default function Sidebar({
         <SidebarMenu
           anchorEl={accountMenuAnchor}
           label="Account actions"
+          header={accountMenuHeader}
           items={accountMenuItems}
           onClose={closeAccountMenu}
+        />
+      ) : null}
+
+      {accountDialog ? (
+        <AccountDialog
+          key={accountDialog}
+          type={accountDialog}
+          user={user}
+          onClose={closeAccountDialog}
+          onUpdatedUser={onUpdateUser}
+          onAccountDeleted={onAccountDeleted}
         />
       ) : null}
 

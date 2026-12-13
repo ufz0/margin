@@ -50,6 +50,7 @@ const SCHEMA = `
     color TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
     is_disabled INTEGER NOT NULL DEFAULT 0,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
 
@@ -214,6 +215,11 @@ export function getDb() {
   if (!userColumns.some((column) => column.name === "is_disabled")) {
     db.exec("ALTER TABLE users ADD COLUMN is_disabled INTEGER NOT NULL DEFAULT 0");
   }
+  if (!userColumns.some((column) => column.name === "must_change_password")) {
+    db.exec(
+      "ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0",
+    );
+  }
 
   const documentColumns = db.prepare("PRAGMA table_info(documents)").all();
   if (!documentColumns.some((column) => column.name === "visibility")) {
@@ -264,8 +270,21 @@ export function toUser(row) {
     color: row.color,
     isAdmin: Boolean(row.is_admin),
     disabled: Boolean(row.is_disabled),
+    mustChangePassword: Boolean(row.must_change_password),
     createdAt: row.created_at,
   };
+}
+
+/**
+ * The workspace owner is the first account ever created; it bootstrapped the
+ * workspace and is the one account that may not delete itself. Ties fall back
+ * to the username order used by the member lists, so the answer is stable.
+ */
+export function getWorkspaceOwnerId(db = getDb()) {
+  const row = db
+    .prepare("SELECT id FROM users ORDER BY created_at ASC, username COLLATE NOCASE ASC LIMIT 1")
+    .get();
+  return row?.id ?? null;
 }
 
 export function getSelfSignupEnabled(db = getDb()) {

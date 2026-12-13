@@ -719,6 +719,51 @@
   text-overflow: ellipsis;
 }
 
+.sidebar-menu-header {
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sidebar-menu-account {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 7px 9px 9px;
+}
+
+.sidebar-menu-account-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.sidebar-menu-account-name {
+  font-size: 13.5px;
+  font-weight: 550;
+}
+
+.sidebar-menu-account-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.sidebar-menu-account-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
 /* ---------- Dialogs ---------- */
 
 .sidebar-dialog {

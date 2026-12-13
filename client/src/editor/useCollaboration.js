@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
+import {
+  clearOfflineRecord,
+  offlineGeneration,
+  readOfflineRecord,
+  writeOfflineRecord,
+} from "./offlineStorage.js";
 
 const FALLBACK_COLOR = "#8b877c";
+const CACHE_ORIGIN = "offline-cache";
+const STORE_WRITE_DEBOUNCE_MS = 200;
 
 function collabUrl() {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
@@ -81,7 +89,7 @@ function buildConnection(status, synced, connectionError, closedInfo) {
         key: "closed",
         label: "Offline",
         tone: "danger",
-        title: "This document is no longer available. Anything you type stays in this tab.",
+        title: "This document is no longer available. Anything you type stays on this device.",
       };
     }
     if (closedInfo.code === 4403) {
@@ -104,7 +112,7 @@ function buildConnection(status, synced, connectionError, closedInfo) {
       key: "closed",
       label: "Offline",
       tone: "danger",
-      title: "The collaboration connection closed. Changes are kept locally.",
+      title: "The collaboration connection closed. Changes stay on this device.",
     };
   }
 
@@ -123,7 +131,7 @@ function buildConnection(status, synced, connectionError, closedInfo) {
         key: "offline",
         label: "Offline",
         tone: "danger",
-        title: "Can't reach the collaboration server. Changes are kept locally.",
+        title: "Can't reach the collaboration server. Changes are stored on this device and will sync when it returns.",
       };
     }
     return {
@@ -138,14 +146,15 @@ function buildConnection(status, synced, connectionError, closedInfo) {
     key: "offline",
     label: "Offline",
     tone: "danger",
-    title: "Changes are kept locally and will sync when the connection returns.",
+    title: "Changes are stored on this device and will sync when the connection returns.",
   };
 }
 
 /**
- * Owns the Y.Doc, WebSocket provider and awareness for one document.
- * A new document id always gets a fresh doc/provider pair; the hook is
- * defensive about React StrictMode mounting effects twice in development.
+ * Owns the Y.Doc, WebSocket provider and awareness for one document, plus the local
+ * buffer that keeps edits made while offline until the server has them. A new
+ * document id always gets a fresh doc/provider pair; the hook is defensive about
+ * React StrictMode mounting effects twice in development.
  */
 export function useCollaboration({ documentId, user }) {
   const [session, setSession] = useState(null);
@@ -205,6 +214,58 @@ export function useCollaboration({ documentId, user }) {
     }
 
     providerRef.current = provider;
+    let disposed = false;
+
+    // Only what the server does not have is kept here, so a reload can still restore
+    // it. While the socket is unusable that means writing the document state to the
+    // browser; once a sync completes the buffer is dropped, because the reconnect
+    // handshake has carried it to the server.
+    let buffered = false;
+    let writeChain = Promise.resolve();
+    let writeTimer = 0;
+
+    const storeBuffer = (snapshot) => {
+      // The generation is captured when the write is scheduled, not when it settles:
+      // a clear-all that happens in between must win over this snapshot.
+      const generation = offlineGeneration();
+      writeChain = writeChain
+        .then(() =>
+          writeOfflineRecord({ id: documentId, state: snapshot, updatedAt: Date.now() }, generation),
+        )
+        .catch(() => {});
+    };
+
+    const scheduleStore = () => {
+      if (writeTimer) window.clearTimeout(writeTimer);
+      writeTimer = window.setTimeout(() => {
+        writeTimer = 0;
+        storeBuffer(Y.encodeStateAsUpdate(ydoc));
+      }, STORE_WRITE_DEBOUNCE_MS);
+    };
+
+    // Delivery on reconnect is the provider's job: the server sends a SyncStep1 on
+    // every connection and the provider answers with the diff of everything the
+    // server is missing, so the record is bookkeeping. Once a sync completes the
+    // content is on its way (or already there) and the record can go. A pending
+    // debounce write is cancelled with it — otherwise it would re-create a record
+    // for content the server already has.
+    const dropBuffer = () => {
+      if (writeTimer) {
+        window.clearTimeout(writeTimer);
+        writeTimer = 0;
+      }
+      if (!buffered) return;
+      buffered = false;
+      writeChain = writeChain.then(() => clearOfflineRecord(documentId)).catch(() => {});
+    };
+
+    // Updates arriving from the provider are already on the server; only what is typed
+    // here while the socket is closed needs buffering.
+    const handleDocUpdate = (update, origin) => {
+      if (origin === provider || origin === CACHE_ORIGIN || provider.synced) return;
+      buffered = true;
+      scheduleStore();
+    };
 
     const updateCollaborators = () => {
       const next = collectCollaborators(provider, userRef.current?.id);
@@ -234,6 +295,7 @@ export function useCollaboration({ documentId, user }) {
         setEverSynced(true);
         setConnectionError(false);
         setClosedInfo(null);
+        dropBuffer();
       }
     };
 
@@ -261,6 +323,7 @@ export function useCollaboration({ documentId, user }) {
     }
 
     ytext.observe(handleText);
+    ydoc.on("update", handleDocUpdate);
     provider.on("status", handleStatus);
     provider.on("sync", handleSync);
     provider.on("connection-error", handleConnectionError);
@@ -268,6 +331,15 @@ export function useCollaboration({ documentId, user }) {
     provider.on("closed", handleClose);
     provider.awareness.on("change", updateCollaborators);
     provider.awareness.on("update", updateCollaborators);
+
+    // A socket can still look open minutes after the network went away, so the
+    // browser's own signal is what makes the offline status immediate and the
+    // reconnect deterministic.
+    const handleBrowserOffline = () => provider.disconnect();
+    const handleBrowserOnline = () => provider.connect();
+    window.addEventListener("offline", handleBrowserOffline);
+    window.addEventListener("online", handleBrowserOnline);
+    if (!navigator.onLine) provider.disconnect();
 
     setSession({ ydoc, provider, ytext });
     setText(ytext.toString());
@@ -277,12 +349,33 @@ export function useCollaboration({ documentId, user }) {
     setClosedInfo(null);
     updateCollaborators();
 
-    let disposed = false;
+    readOfflineRecord(documentId)
+      .then((record) => {
+        if (disposed || !record || record.state.length === 0) return;
+        Y.applyUpdate(ydoc, record.state, CACHE_ORIGIN);
+        buffered = true;
+        // The sync event may have fired while the record was loading; otherwise the
+        // next sync drops the record once the handshake has carried the content.
+        if (provider.synced) dropBuffer();
+      })
+      .catch(() => {});
+
     return () => {
       if (disposed) return;
       disposed = true;
 
+      if (writeTimer) {
+        window.clearTimeout(writeTimer);
+        writeTimer = 0;
+      }
+      // Anything typed but not sent has to stay in the browser when this mount ends,
+      // so the snapshot is taken before the document is destroyed.
+      if (buffered) storeBuffer(Y.encodeStateAsUpdate(ydoc));
+
+      window.removeEventListener("offline", handleBrowserOffline);
+      window.removeEventListener("online", handleBrowserOnline);
       ytext.unobserve(handleText);
+      ydoc.off("update", handleDocUpdate);
       provider.awareness.off("change", updateCollaborators);
       provider.awareness.off("update", updateCollaborators);
       provider.off("status", handleStatus);

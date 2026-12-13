@@ -8,9 +8,15 @@ show exactly who is writing where.
 ## What it does
 
 - **Accounts** — register or sign in with a username and password. Sessions are httpOnly cookies.
+- **Account menu** — the account button in the bottom-left shows your username, role and join
+  date, and opens self-service actions: change your username, change your password (your other
+  sessions are signed out), or delete your account. Deleting transfers the folders and documents
+  you created to the workspace owner and makes your shared documents private again. The workspace
+  owner — the first account — cannot delete their own account.
 - **Workspace admin** — the first account becomes the administrator. Admins can turn self-signup
   on or off, create accounts, change passwords, promote or demote other admins, and disable or
-  delete accounts.
+  delete accounts. Accounts created by an admin start on a temporary password and must change it
+  at their first sign-in.
 - **Shared workspace** — everyone sees the folders and documents they have access to.
 - **Folder permissions** — folders can be restricted to specific people. Documents inherit their
   folder’s permissions and can narrow them, but can never include people outside the folder.
@@ -32,6 +38,10 @@ show exactly who is writing where.
   URL. Uploaded images are cleaned up when their Markdown reference is removed.
 - **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
   server-side and survive reconnects.
+- **Offline editing** — the editor keeps working when the connection drops. Edits are buffered in the
+  browser per document, so closing or reloading the page still restores them, and the normal sync
+  carries them to the server once the connection returns. The status in the top right shows when
+  changes are held only on this device.
 - **Live workspace** — folder, document and permission changes appear in every open tab without a
   refresh. Deleted documents close automatically for everyone who has them open.
 - **Live presence** — teammate avatars, usernames, colored selections, and a named caret at every
@@ -136,7 +146,8 @@ spoof their forwarded address.
 - Only a SHA-256 digest of each session token is stored, so a leaked database or backup cannot be
   replayed as a login. Sessions created by older versions are upgraded in place on first boot.
 - Login and registration are rate limited, and unknown usernames are checked against a dummy hash
-  so response timing does not confirm whether an account exists.
+  so response timing does not confirm whether an account exists. Changing your password or deleting
+  your account confirms the current password, and repeated wrong confirmations are rate limited.
 - Websocket upgrades are restricted to the same origin, and live collaboration sockets close
   immediately on logout or admin demotion and within 30 seconds of session expiry. The live
   workspace event stream is tied to its session the same way: it closes on logout, password
@@ -184,6 +195,16 @@ remote carets. Each document's encoded CRDT state is stored at `DATA_DIR/docs/<i
 on edits and flushed when the last editor disconnects. SQLite holds users, sessions, folders, and
 document metadata.
 
+Edits made while the socket is closed are buffered in IndexedDB
+(`client/src/editor/offlineStorage.js`) as the encoded document state, because a partial update cannot
+be applied on its own to an empty document. The buffer serves the reload case: a fresh document on the
+next mount applies the record again, and the standard `y-websocket` handshake then carries the restored
+content to the server — the server sends a SyncStep1 on every connection and the provider answers with
+the diff of everything the server is missing, so no manual send is needed. Yjs merges the buffered
+content with anything changed while the tab was away, and the record is dropped once a sync has
+completed. Records are also discarded when the signed-in account changes, so one user's undelivered
+text is never restored under another's session.
+
 Workspace search answers from an FTS5 index over the title and body text of each document, so a
 query reads the index instead of every document, ranks matches by relevance, and takes the shown
 snippet from the indexed text. Each search term is quoted as a phrase, so a term that looks like
@@ -201,6 +222,9 @@ candidate before it is returned.
 - Admins can turn self-signup off from **Admin settings** and create accounts there instead.
 - Disabled accounts are signed out and can't sign back in until re-enabled. Deleting an account
   transfers the folders and documents it created to the administrator performing the deletion.
+- Accounts created by an administrator start on a temporary password. Their first sign-in opens a
+  password-setup screen instead of the workspace, and the server refuses every other endpoint —
+  including collaboration sockets — until the password has been replaced with their own.
 - Passwords are hashed with scrypt and a per-user salt. Sessions expire after 30 days.
 - Uploaded images (PNG, JPEG, GIF and WebP, up to 10 MB) are stored in the data directory under
   `images/`; remote image URLs are never downloaded or stored by the server.
