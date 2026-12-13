@@ -76,11 +76,21 @@ export default function App() {
     if (window.matchMedia(MOBILE_BREAKPOINT).matches) setSidebarOpen(false);
   }, []);
 
+  // The brand is the way back to the welcome screen. It pushes a hash-less URL
+  // so Back returns to the document the reader left.
+  const goHome = useCallback(() => {
+    setAdminOpen(false);
+    setActiveId(null);
+    if (window.location.hash) {
+      window.history.pushState(null, "", window.location.pathname + window.location.search);
+    }
+    if (window.matchMedia(MOBILE_BREAKPOINT).matches) setSidebarOpen(false);
+  }, []);
+
   useEffect(() => {
-    const onNavigate = () => {
-      const id = docIdFromHash();
-      if (id) setActiveId(id);
-    };
+    // The URL leads here: an empty hash has to close the document as well, or
+    // stepping Forward would show a bare address with the editor still open.
+    const onNavigate = () => setActiveId(docIdFromHash());
     window.addEventListener("popstate", onNavigate);
     window.addEventListener("hashchange", onNavigate);
     return () => {
@@ -242,6 +252,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onClose={() => setSidebarOpen(false)}
         onOpenDocument={openDocumentFromSidebar}
+        onGoHome={goHome}
         onOpenAdmin={openAdminSettings}
         onCreateDocument={handleCreateDocument}
         onImportFiles={handleImportFiles}

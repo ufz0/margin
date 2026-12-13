@@ -233,6 +233,22 @@ test.describe("workspace tree", () => {
     await expect(recentRow).toHaveCount(1);
     await recentRow.first().click();
     await expect(page.locator(".doc-title")).toHaveValue(title);
+
+    // The brand is the way home from anywhere: it closes the document and
+    // clears it from the address bar.
+    await page.locator(".sidebar").getByRole("button", { name: "Margin", exact: true }).click();
+    await expect(page.locator(".empty-title")).toHaveText(`Welcome back, ${username}`);
+    await expect(page.locator(".editor-host")).toHaveCount(0);
+    expect(new URL(page.url()).hash).toBe("");
+
+    // Going back reopens the document the brand left behind, and Forward
+    // returns to the welcome screen instead of leaving the editor open under
+    // a bare address.
+    await page.goBack();
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+    await page.goForward();
+    await expect(page.locator(".empty-title")).toHaveText(`Welcome back, ${username}`);
+    expect(new URL(page.url()).hash).toBe("");
   });
 
   test("creates a blank document with empty content", async ({ page }) => {

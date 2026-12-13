@@ -135,6 +135,7 @@ export default function Sidebar({
   tree,
   activeDocumentId,
   onOpenDocument,
+  onGoHome,
   onCreateDocument,
   onImportFiles,
   onCreateFolder,
@@ -1048,12 +1049,15 @@ export default function Sidebar({
           </div>
         ) : null}
         <header className="sidebar-header">
-          <div className="sidebar-brand">
+          <button
+            type="button"
+            className="sidebar-brand"
+            onClick={onGoHome}
+            title="Go to the welcome screen"
+          >
             <LogoMark size={30} />
-            <div className="sidebar-brand-text">
-              <span className="sidebar-wordmark">Margin</span>
-            </div>
-          </div>
+            <span className="sidebar-wordmark">Margin</span>
+          </button>
           <button
             type="button"
             className="icon-btn sidebar-close-desktop"

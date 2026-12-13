@@ -22,12 +22,14 @@
 
 /* ---------- Header ---------- */
 
+/* The header is inset left and top so the brand keeps its 16px logo offset
+   while its hover fill lines up with the document rows below it. */
 .sidebar-header {
   display: flex;
   flex: none;
   align-items: center;
   gap: 6px;
-  padding: 16px 12px 10px 16px;
+  padding: 12px 12px 10px 8px;
 }
 
 .sidebar-brand {
@@ -36,13 +38,17 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  line-height: 1.2;
+  text-align: left;
+  transition: background-color 140ms ease;
 }
 
-.sidebar-brand-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.2;
+.sidebar-brand:hover {
+  background: var(--bg-hover);
 }
 
 .sidebar-wordmark {
