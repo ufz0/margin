@@ -51,14 +51,19 @@ show exactly who is writing where.
   remote cursor.
 - **Rendered markdown** — headings, emphasis, links, lists, tasks, tables, images and code render in
   place. No preview pane; the rendered document is the editor.
+- **Tables** — tables are real tables you edit in place: click a cell to type into it, Tab and the
+  arrow keys move between cells, the `+` handles add a row or column, and typing `/table` on an
+  empty line inserts a new 2×2 table. The Markdown source never appears while editing.
 - **Light and dark** — warm paper theme in both, follows the system by default with a manual toggle.
 
 ### Rendering model
 
 There is one editing surface. Markdown blocks render inline while you write. Inline formatting
 markers appear only on the line being edited; block markers (headings, lists, quotes, code fences)
-appear only when the caret is at the start of that line. Tables appear as real tables; click one to
-edit its Markdown source, then click outside to render it again. No Write/Split/Preview switch.
+appear only when the caret is at the start of that line. Tables appear as real tables and stay
+rendered while you edit: clicking a cell marks it as the editing target — typing lands in that
+cell, Tab and the arrow keys walk the cells — and the table never flips to source. No
+Write/Split/Preview switch.
 
 ## Quick start
 
