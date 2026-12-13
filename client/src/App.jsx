@@ -26,12 +26,14 @@ function initialTheme() {
 export default function App() {
   const {
     user,
+    isOwner,
     loading: authLoading,
     busy,
     error,
     login,
     register,
     logout,
+    updateUser,
     clearError,
     authConfig,
   } = useAuth();
@@ -240,6 +242,7 @@ export default function App() {
       <Sidebar
         open={sidebarOpen}
         user={user}
+        isOwner={isOwner}
         tree={tree}
         activeDocumentId={activeId}
         theme={theme}
@@ -258,6 +261,8 @@ export default function App() {
         onMoveFolder={workspace.moveFolder}
         onRefreshTree={workspace.refresh}
         onSignOut={handleSignOut}
+        onUpdateUser={updateUser}
+        onAccountDeleted={handleSignOut}
       />
 
       <main className="app-main">

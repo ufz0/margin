@@ -751,6 +751,189 @@ test("admins can promote, disable, change passwords, and delete accounts", async
   assert.equal(transferred.body.document.createdBy, adminUser.id);
 });
 
+test("members change their own password and username from their session", async () => {
+  const member = await registerUser();
+
+  // A second session proves that a password change revokes the other sessions.
+  const secondSession = createClient();
+  const secondLogin = await secondSession.request("/api/auth/login", {
+    method: "POST",
+    body: { username: member.username, password: PASSWORD },
+  });
+  assert.equal(secondLogin.status, 200);
+
+  const me = await member.client.request("/api/auth/me");
+  assert.equal(me.status, 200);
+  assert.equal(me.body.isOwner, false);
+  assert.equal(me.body.user.id, member.user.id);
+
+  // The current password is required, must be correct, and the new password
+  // must be valid and different.
+  const missing = await member.client.request("/api/auth/password", {
+    method: "POST",
+    body: { newPassword: "brand-new-pass-1" },
+  });
+  assert.equal(missing.status, 400);
+  const wrong = await member.client.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: "not-the-password", newPassword: "brand-new-pass-1" },
+  });
+  assert.equal(wrong.status, 403);
+  const unchanged = await member.client.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: PASSWORD, newPassword: PASSWORD },
+  });
+  assert.equal(unchanged.status, 400);
+  const tooShort = await member.client.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: PASSWORD, newPassword: "short" },
+  });
+  assert.equal(tooShort.status, 400);
+
+  const changed = await member.client.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: PASSWORD, newPassword: "brand-new-pass-1" },
+  });
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  assertUserShape(changed.body.user);
+
+  // The current session survives; the old password stops working.
+  assert.equal((await member.client.request("/api/auth/me")).status, 200);
+  assert.equal(
+    (
+      await createClient().request("/api/auth/login", {
+        method: "POST",
+        body: { username: member.username, password: PASSWORD },
+      })
+    ).status,
+    401,
+  );
+  const newLogin = await createClient().request("/api/auth/login", {
+    method: "POST",
+    body: { username: member.username, password: "brand-new-pass-1" },
+  });
+  assert.equal(newLogin.status, 200);
+  assert.equal(newLogin.body.isOwner, false);
+  // The other session was signed out with the old password.
+  assert.equal((await secondSession.request("/api/auth/me")).status, 401);
+
+  // Username changes apply to the account and to future sign-ins.
+  const newName = uniqueUsername("renamed");
+  const renamed = await member.client.request("/api/auth/username", {
+    method: "PATCH",
+    body: { username: newName },
+  });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assertUserShape(renamed.body.user);
+  assert.equal(renamed.body.user.username, newName);
+  assert.equal((await member.client.request("/api/auth/me")).body.user.username, newName);
+  const renamedLogin = await createClient().request("/api/auth/login", {
+    method: "POST",
+    body: { username: newName, password: "brand-new-pass-1" },
+  });
+  assert.equal(renamedLogin.status, 200);
+
+  // Usernames stay unique case-insensitively and must pass validation.
+  const taken = await registerUser();
+  const duplicate = await member.client.request("/api/auth/username", {
+    method: "PATCH",
+    body: { username: taken.username.toUpperCase() },
+  });
+  assert.equal(duplicate.status, 409);
+  const invalid = await member.client.request("/api/auth/username", {
+    method: "PATCH",
+    body: { username: "x" },
+  });
+  assert.equal(invalid.status, 400);
+});
+
+test("repeated wrong passwords on self-service routes are rate limited", async () => {
+  const member = await registerUser();
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const response = await member.client.request("/api/auth/password", {
+      method: "POST",
+      body: { currentPassword: `wrong-pass-${attempt}`, newPassword: "brand-new-pass-1" },
+    });
+    assert.equal(response.status, 403);
+  }
+
+  // Even the correct password is refused once the limit is reached.
+  const blocked = await member.client.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: PASSWORD, newPassword: "brand-new-pass-1" },
+  });
+  assert.equal(blocked.status, 429);
+  assert.match(blocked.body.error, /too many/i);
+
+  // The account itself is untouched and can still sign in with its password.
+  const login = await createClient().request("/api/auth/login", {
+    method: "POST",
+    body: { username: member.username, password: PASSWORD },
+  });
+  assert.equal(login.status, 200);
+});
+
+test("a member can delete their own account and their content moves to the owner", async () => {
+  assert.ok(adminSession, "the bootstrap admin should have been created");
+  const member = await registerUser();
+
+  const document = await member.client.request("/api/documents", {
+    method: "POST",
+    body: { title: "Member's notes" },
+  });
+  assert.equal(document.status, 201);
+  const documentId = document.body.document.id;
+
+  // Deletion needs the account password and keeps the session until it succeeds.
+  const missing = await member.client.request("/api/auth/account", {
+    method: "DELETE",
+    body: {},
+  });
+  assert.equal(missing.status, 400);
+  const wrong = await member.client.request("/api/auth/account", {
+    method: "DELETE",
+    body: { password: "not-the-password" },
+  });
+  assert.equal(wrong.status, 403);
+  assert.equal((await member.client.request("/api/auth/me")).status, 200);
+
+  const deleted = await member.client.request("/api/auth/account", {
+    method: "DELETE",
+    body: { password: PASSWORD },
+  });
+  assert.equal(deleted.status, 204);
+
+  // The account and all of its sessions are gone.
+  assert.equal(
+    (
+      await createClient().request("/api/auth/login", {
+        method: "POST",
+        body: { username: member.username, password: PASSWORD },
+      })
+    ).status,
+    401,
+  );
+  assert.equal((await member.client.request("/api/auth/me")).status, 401);
+
+  // The content stayed in the workspace, now owned by the workspace owner.
+  const transferred = await adminSession.client.request(`/api/documents/${documentId}`);
+  assert.equal(transferred.status, 200);
+  assert.equal(transferred.body.document.title, "Member's notes");
+  assert.equal(transferred.body.document.createdBy, adminSession.user.id);
+});
+
+test("the workspace owner cannot delete their own account", async () => {
+  assert.ok(adminSession, "the bootstrap admin should have been created");
+  const response = await adminSession.client.request("/api/auth/account", {
+    method: "DELETE",
+    body: { password: PASSWORD },
+  });
+  assert.equal(response.status, 403);
+  assert.match(response.body.error, /owner/i);
+  assert.equal((await adminSession.client.request("/api/auth/me")).status, 200);
+});
+
 test("register creates a user and a session cookie", async () => {
   const client = createClient();
   const username = uniqueUsername("alice");

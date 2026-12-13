@@ -8,6 +8,11 @@ show exactly who is writing where.
 ## What it does
 
 - **Accounts** — register or sign in with a username and password. Sessions are httpOnly cookies.
+- **Account menu** — the account button in the bottom-left shows your username, role and join
+  date, and opens self-service actions: change your username, change your password (your other
+  sessions are signed out), or delete your account. Deleting transfers the folders and documents
+  you created to the workspace owner and makes your shared documents private again. The workspace
+  owner — the first account — cannot delete their own account.
 - **Workspace admin** — the first account becomes the administrator. Admins can turn self-signup
   on or off, create accounts, change passwords, promote or demote other admins, and disable or
   delete accounts.
@@ -140,7 +145,8 @@ spoof their forwarded address.
 - Only a SHA-256 digest of each session token is stored, so a leaked database or backup cannot be
   replayed as a login. Sessions created by older versions are upgraded in place on first boot.
 - Login and registration are rate limited, and unknown usernames are checked against a dummy hash
-  so response timing does not confirm whether an account exists.
+  so response timing does not confirm whether an account exists. Changing your password or deleting
+  your account confirms the current password, and repeated wrong confirmations are rate limited.
 - Websocket upgrades are restricted to the same origin, and live collaboration sockets close
   immediately on logout or admin demotion and within 30 seconds of session expiry. The live
   workspace event stream is tied to its session the same way: it closes on logout, password

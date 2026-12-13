@@ -268,6 +268,18 @@ export function toUser(row) {
   };
 }
 
+/**
+ * The workspace owner is the first account ever created; it bootstrapped the
+ * workspace and is the one account that may not delete itself. Ties fall back
+ * to the username order used by the member lists, so the answer is stable.
+ */
+export function getWorkspaceOwnerId(db = getDb()) {
+  const row = db
+    .prepare("SELECT id FROM users ORDER BY created_at ASC, username COLLATE NOCASE ASC LIMIT 1")
+    .get();
+  return row?.id ?? null;
+}
+
 export function getSelfSignupEnabled(db = getDb()) {
   const row = db.prepare("SELECT value FROM settings WHERE key = 'self_signup_enabled'").get();
   return row?.value !== "false";

@@ -125,6 +125,57 @@ test.describe("accounts", () => {
     await expect(page.locator(".sidebar-username")).toHaveText(username, { timeout: 15_000 });
   });
 
+  test("account menu manages username, password and account deletion", async ({ page }) => {
+    const username = uniqueName("e2e_account_");
+    await register(page, username);
+
+    // The menu shows the account info above the actions. The info header sits
+    // outside the role="menu" element, so anchor on the menu container.
+    await page.getByRole("button", { name: `Account menu for ${username}` }).click();
+    const menu = page.locator(".sidebar-menu");
+    await expect(menu).toBeVisible();
+    await expect(menu.locator(".sidebar-menu-account-name")).toHaveText(username);
+    await expect(menu.getByText(/^Joined /)).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Change username" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Change password" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Delete account" })).toBeVisible();
+
+    // Change the username; the workspace follows immediately.
+    await menu.getByRole("menuitem", { name: "Change username" }).click();
+    let dialog = page.getByRole("dialog", { name: "Change username" });
+    await expect(dialog).toBeVisible();
+    const renamed = uniqueName("e2e_renamed_");
+    await dialog.getByLabel("New username").fill(renamed);
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator(".sidebar-username")).toHaveText(renamed);
+
+    // Change the password.
+    await page.getByRole("button", { name: `Account menu for ${renamed}` }).click();
+    await page.getByRole("menuitem", { name: "Change password" }).click();
+    dialog = page.getByRole("dialog", { name: "Change password" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("Current password").fill(PASSWORD);
+    await dialog.getByLabel("New password", { exact: true }).fill("e2e-changed-pass-1");
+    await dialog.getByLabel("Confirm new password").fill("e2e-changed-pass-1");
+    await dialog.getByRole("button", { name: "Update password" }).click();
+    await expect(dialog).toBeHidden();
+
+    // The new password works after signing out and back in.
+    await signOut(page, renamed);
+    await signIn(page, renamed, "e2e-changed-pass-1");
+    await expect(page.locator(".sidebar-username")).toHaveText(renamed);
+
+    // Deleting the account ends at the sign-in screen.
+    await page.getByRole("button", { name: `Account menu for ${renamed}` }).click();
+    await page.getByRole("menuitem", { name: "Delete account" }).click();
+    dialog = page.getByRole("dialog", { name: "Delete account" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("Your password").fill("e2e-changed-pass-1");
+    await dialog.getByRole("button", { name: "Delete account" }).click();
+    await expect(page.getByRole("tab", { name: "Sign in" })).toBeVisible({ timeout: 10_000 });
+  });
+
   test("shows a sun in light mode and a moon in dark mode", async ({ page }) => {
     await page.goto("/");
     const authToggle = page.locator(".auth-theme-toggle");

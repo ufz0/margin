@@ -8,6 +8,8 @@ const DEFAULT_AUTH_CONFIG = { selfSignupEnabled: true, hasUsers: false };
 export function AuthProvider({ children }) {
   // undefined = still checking the session, null = signed out, object = signed in
   const [user, setUser] = useState(undefined);
+  // The first account of the workspace; it is the only one that cannot be deleted.
+  const [isOwner, setIsOwner] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [authConfig, setAuthConfig] = useState(DEFAULT_AUTH_CONFIG);
@@ -36,10 +38,15 @@ export function AuthProvider({ children }) {
     let cancelled = false;
     api("/auth/me")
       .then((data) => {
-        if (!cancelled) setUser(data.user);
+        if (cancelled) return;
+        setUser(data.user);
+        setIsOwner(Boolean(data.isOwner));
       })
       .catch(() => {
-        if (!cancelled) setUser(null);
+        if (!cancelled) {
+          setUser(null);
+          setIsOwner(false);
+        }
       });
     return () => {
       cancelled = true;
@@ -48,7 +55,10 @@ export function AuthProvider({ children }) {
 
   // Any 401 from the API means the session expired; return to the sign-in screen.
   useEffect(() => {
-    const onUnauthorized = () => setUser(null);
+    const onUnauthorized = () => {
+      setUser(null);
+      setIsOwner(false);
+    };
     window.addEventListener("margin:unauthorized", onUnauthorized);
     return () => window.removeEventListener("margin:unauthorized", onUnauthorized);
   }, []);
@@ -59,6 +69,7 @@ export function AuthProvider({ children }) {
     try {
       const data = await api("/auth/login", { method: "POST", body: credentials });
       setUser(data.user);
+      setIsOwner(Boolean(data.isOwner));
       return data.user;
     } catch (err) {
       setError(err.message);
@@ -74,6 +85,7 @@ export function AuthProvider({ children }) {
     try {
       const data = await api("/auth/register", { method: "POST", body: credentials });
       setUser(data.user);
+      setIsOwner(Boolean(data.isOwner));
       return data.user;
     } catch (err) {
       setError(err.message);
@@ -90,15 +102,20 @@ export function AuthProvider({ children }) {
       // The session is being discarded locally either way.
     }
     setUser(null);
+    setIsOwner(false);
     setError(null);
     await loadAuthConfig();
   }, [loadAuthConfig]);
+
+  /** Replaces the signed-in user after a self-service change (e.g. a new username). */
+  const updateUser = useCallback((nextUser) => setUser(nextUser), []);
 
   const clearError = useCallback(() => setError(null), []);
 
   const value = useMemo(
     () => ({
       user,
+      isOwner,
       error,
       busy,
       loading: user === undefined || !configReady,
@@ -106,10 +123,11 @@ export function AuthProvider({ children }) {
       login,
       register,
       logout,
+      updateUser,
       clearError,
       refreshAuthConfig: loadAuthConfig,
     }),
-    [user, error, busy, configReady, authConfig, login, register, logout, clearError, loadAuthConfig],
+    [user, isOwner, error, busy, configReady, authConfig, login, register, logout, updateUser, clearError, loadAuthConfig],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
