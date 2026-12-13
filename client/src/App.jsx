@@ -253,6 +253,8 @@ export default function App() {
         onClose={() => setSidebarOpen(false)}
         onOpenDocument={openDocumentFromSidebar}
         onGoHome={goHome}
+        onPinDocument={workspace.pinDocument}
+        onUnpinDocument={workspace.unpinDocument}
         onOpenAdmin={openAdminSettings}
         onCreateDocument={handleCreateDocument}
         onImportFiles={handleImportFiles}

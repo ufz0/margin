@@ -488,7 +488,49 @@ workspaceRouter.get("/tree", requireAuth, (req, res) => {
       return document;
     });
 
-  res.json({ folders, documents });
+  // Pins belong to one account, so only this user's come back, most recent
+  // first, narrowed to the documents the caller can actually open.
+  const accessibleIds = new Set(documents.map((document) => String(document.id)));
+  const pinnedIds = db
+    .prepare(
+      `SELECT document_id FROM user_document_pins
+       WHERE user_id = ? ORDER BY pinned_at DESC`,
+    )
+    .all(req.user.id)
+    .map((row) => String(row.document_id))
+    .filter((id) => accessibleIds.has(id));
+
+  res.json({ folders, documents, pinnedIds });
+});
+
+// Pinning is a personal bookmark: it rearranges only this account's sidebar, so
+// it needs access to the document rather than the right to change it.
+workspaceRouter.post("/documents/:id/pin", requireAuth, (req, res) => {
+  const db = getDb();
+  const context = createAccessContext(req.user);
+  if (!accessibleDocumentRow(req.params.id, req.user, context)) {
+    throw new HttpError(404, "Document not found.");
+  }
+  // Re-pinning moves the document back to the top of the Pinned list.
+  db.prepare(
+    `INSERT INTO user_document_pins (user_id, document_id, pinned_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, document_id) DO UPDATE SET pinned_at = excluded.pinned_at`,
+  ).run(req.user.id, req.params.id, Date.now());
+  res.status(204).end();
+});
+
+workspaceRouter.delete("/documents/:id/pin", requireAuth, (req, res) => {
+  const db = getDb();
+  const context = createAccessContext(req.user);
+  if (!accessibleDocumentRow(req.params.id, req.user, context)) {
+    throw new HttpError(404, "Document not found.");
+  }
+  db.prepare("DELETE FROM user_document_pins WHERE user_id = ? AND document_id = ?").run(
+    req.user.id,
+    req.params.id,
+  );
+  res.status(204).end();
 });
 
 // Workspace-wide search, answered from the FTS5 index: the match finds candidate

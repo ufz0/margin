@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DocumentTree, {
+  DocumentRow,
   buildSidebarTree,
   documentDisplayTitle,
   folderDisplayName,
@@ -23,6 +24,8 @@ import {
   Move,
   PanelLeft,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
@@ -137,6 +140,8 @@ export default function Sidebar({
   activeDocumentId,
   onOpenDocument,
   onGoHome,
+  onPinDocument,
+  onUnpinDocument,
   onCreateDocument,
   onImportFiles,
   onCreateFolder,
@@ -181,8 +186,13 @@ export default function Sidebar({
   const drawerReturnFocusRef = useRef(null);
 
   const treeData = useMemo(
-    () => buildSidebarTree(tree?.folders ?? [], tree?.documents ?? []),
-    [tree?.folders, tree?.documents],
+    () => buildSidebarTree(tree?.folders ?? [], tree?.documents ?? [], tree?.pinnedIds),
+    [tree?.folders, tree?.documents, tree?.pinnedIds],
+  );
+
+  const pinnedIds = useMemo(
+    () => new Set((tree?.pinnedIds ?? []).map(String)),
+    [tree?.pinnedIds],
   );
 
   const username = user?.username ?? "Signed in";
@@ -766,6 +776,7 @@ export default function Sidebar({
       const canManage = item.canManage !== false;
       const owned =
         user?.id != null && String(item.createdBy) === String(user.id);
+      const pinned = pinnedIds.has(String(item.id));
       const items = [];
 
       if (canManage) {
@@ -810,6 +821,21 @@ export default function Sidebar({
         });
       }
 
+      // Pinning is this account's own bookmark, so it is offered to anyone who
+      // can open the document rather than only to its owner.
+      items.push({
+        key: pinned ? "document-unpin" : "document-pin",
+        label: pinned ? "Unpin" : "Pin",
+        icon: pinned ? PinOff : Pin,
+        onSelect: () => {
+          if (pinned) {
+            void onUnpinDocument(item.id).catch(() => {});
+          } else {
+            void onPinDocument(item.id).catch(() => {});
+          }
+        },
+      });
+
       if (canManage) {
         items.push(
           { key: "delete-separator", separator: true },
@@ -829,7 +855,7 @@ export default function Sidebar({
 
       return items;
     },
-    [openDialog, user?.id],
+    [openDialog, user?.id, pinnedIds, onPinDocument, onUnpinDocument],
   );
 
   const buildFolderMenuItems = useCallback(
@@ -1183,6 +1209,31 @@ export default function Sidebar({
         </form>
 
         <div className="sidebar-main">
+          {treeData.pinnedDocuments.length > 0 && !isSearching ? (
+            <div className="sidebar-pinned">
+              <div className="sidebar-section-head">
+                <h2 className="sidebar-section-title">Pinned</h2>
+              </div>
+              <ul className="tree-list sidebar-pinned-list">
+                {treeData.pinnedDocuments.map((document) => (
+                  <DocumentRow
+                    key={`pinned-${document.id}`}
+                    document={document}
+                    depth={0}
+                    activeDocumentId={activeDocumentId}
+                    currentUserId={user?.id}
+                    menuOpenKey={rowMenu?.key ?? null}
+                    draggingDocumentId={draggingDocumentId}
+                    onOpenDocument={onOpenDocument}
+                    onOpenRowMenu={handleOpenRowMenu}
+                    onDocumentDragStart={handleDocumentDragStart}
+                    onDocumentDragEnd={clearDrag}
+                  />
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
           <div className="sidebar-section-head">
             <h2 id="sidebar-documents-heading" className="sidebar-section-title">
               {isSearching ? "Search results" : "Documents"}

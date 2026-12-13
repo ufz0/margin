@@ -389,6 +389,50 @@ test.describe("workspace tree", () => {
     await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
   });
 
+  test("pins a document into its own Pinned section and unpins it again", async ({ page }) => {
+    const username = uniqueName("e2e_pin_");
+    const title = uniqueName("Pinned doc ");
+
+    await register(page, username);
+    await createDocument(page, title);
+
+    const row = page.locator(".sidebar .tree-doc").filter({ hasText: title }).first();
+    await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
+
+    const openMenu = async () => {
+      // The row sits below the fold in a busy workspace; bringing it into view
+      // first keeps the More button clear of the sticky sidebar header.
+      await row.scrollIntoViewIfNeeded();
+      await row.getByRole("button", { name: `More actions for ${title}` }).click();
+      const menu = page.locator(".sidebar-menu");
+      await expect(menu).toBeVisible();
+      return menu;
+    };
+
+    // The icon is part of the contract: pinning has to change it, not just the label.
+    const iconMarkup = (item) => item.locator(".menu-icon svg").evaluate((svg) => svg.innerHTML);
+
+    let menu = await openMenu();
+    const pinItem = menu.getByRole("menuitem", { name: "Pin", exact: true });
+    await expect(pinItem).toBeVisible();
+    const pinIcon = await iconMarkup(pinItem);
+
+    await pinItem.click();
+
+    const pinned = page.locator(".sidebar-pinned");
+    await expect(pinned).toBeVisible();
+    await expect(pinned.locator(".sidebar-section-title")).toHaveText("Pinned");
+    await expect(pinned.locator(".tree-label")).toHaveText([title]);
+
+    menu = await openMenu();
+    const unpinItem = menu.getByRole("menuitem", { name: "Unpin", exact: true });
+    await expect(unpinItem).toBeVisible();
+    expect(await iconMarkup(unpinItem)).not.toBe(pinIcon);
+
+    await unpinItem.click();
+    await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
+  });
+
   test("imports Markdown files dropped on the sidebar", async ({ page }) => {
     test.setTimeout(90_000);
     const username = uniqueName("e2e_import_");

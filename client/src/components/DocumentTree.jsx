@@ -102,10 +102,12 @@ function createFolderIndex(folders) {
 function createDocumentIndex(documents, foldersById) {
   const rootDocuments = [];
   const documentsByFolder = new Map();
+  const documentsById = new Map();
   for (const id of foldersById.keys()) documentsByFolder.set(id, []);
 
   for (const document of Array.isArray(documents) ? documents : []) {
     if (!document) continue;
+    if (document.id != null) documentsById.set(String(document.id), document);
     const rawFolderId = document.folderId == null ? null : String(document.folderId);
     const folderId = rawFolderId && foldersById.has(rawFolderId) ? rawFolderId : null;
     if (folderId) documentsByFolder.get(folderId).push(document);
@@ -115,7 +117,7 @@ function createDocumentIndex(documents, foldersById) {
   rootDocuments.sort(compareDocuments);
   for (const list of documentsByFolder.values()) list.sort(compareDocuments);
 
-  return { rootDocuments, documentsByFolder };
+  return { rootDocuments, documentsByFolder, documentsById };
 }
 
 function flattenFolderOptions(index) {
@@ -146,13 +148,18 @@ function flattenFolderOptions(index) {
   return options;
 }
 
-export function buildSidebarTree(folders, documents) {
+export function buildSidebarTree(folders, documents, pinnedIds) {
   const folderIndex = createFolderIndex(folders);
   const documentIndex = createDocumentIndex(documents, folderIndex.foldersById);
 
   return {
     ...folderIndex,
     ...documentIndex,
+    // Pins keep the order they were set in; ids the tree no longer contains
+    // simply drop out.
+    pinnedDocuments: (Array.isArray(pinnedIds) ? pinnedIds : [])
+      .map((id) => documentIndex.documentsById.get(String(id)))
+      .filter(Boolean),
     folderOptions: flattenFolderOptions(folderIndex),
     folderCount: folderIndex.foldersById.size,
     documentCount: (Array.isArray(documents) ? documents : []).filter(Boolean).length,
@@ -336,7 +343,7 @@ function FolderNode({
   );
 }
 
-function DocumentRow({
+export function DocumentRow({
   document,
   depth,
   activeDocumentId,

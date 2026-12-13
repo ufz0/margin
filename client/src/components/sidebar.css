@@ -150,6 +150,23 @@
   border-radius: 6px;
 }
 
+/* Pinned documents sit above the tree and stay put while it scrolls. The list
+   scrolls on its own once it outgrows the space, so a long pinned list can
+   never squeeze the document tree away. */
+.sidebar-pinned {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 6px;
+}
+
+.sidebar-pinned-list {
+  max-height: 34vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .sidebar-nav {
   flex: 1;
   min-height: 0;

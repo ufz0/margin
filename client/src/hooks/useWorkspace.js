@@ -2,7 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { markdownImportTitle, readMarkdownFile } from "../lib/markdownImport";
 
-const emptyTree = { folders: [], documents: [] };
+const emptyTree = { folders: [], documents: [], pinnedIds: [] };
+
+function treeFrom(data) {
+  return {
+    folders: data.folders ?? [],
+    documents: data.documents ?? [],
+    pinnedIds: data.pinnedIds ?? [],
+  };
+}
 
 /**
  * Loads the shared workspace tree and exposes the mutations the sidebar needs.
@@ -16,7 +24,7 @@ export function useWorkspace(enabled) {
   const refresh = useCallback(async () => {
     try {
       const data = await api("/tree");
-      setTree({ folders: data.folders ?? [], documents: data.documents ?? [] });
+      setTree(treeFrom(data));
       setError(null);
       return data;
     } catch (err) {
@@ -38,7 +46,7 @@ export function useWorkspace(enabled) {
     api("/tree")
       .then((data) => {
         if (cancelled) return;
-        setTree({ folders: data.folders ?? [], documents: data.documents ?? [] });
+        setTree(treeFrom(data));
         setError(null);
       })
       .catch((err) => {
@@ -67,7 +75,7 @@ export function useWorkspace(enabled) {
         try {
           const data = await api("/tree");
           if (cancelled) return;
-          setTree({ folders: data.folders ?? [], documents: data.documents ?? [] });
+          setTree(treeFrom(data));
           setError(null);
         } catch {
           // Keep the current tree; the polling fallback will retry.
@@ -120,7 +128,7 @@ export function useWorkspace(enabled) {
       try {
         const data = await api("/tree");
         if (cancelled) return;
-        setTree({ folders: data.folders ?? [], documents: data.documents ?? [] });
+        setTree(treeFrom(data));
       } catch {
         // A silent refresh failure should not replace the working tree.
       }
@@ -226,6 +234,22 @@ export function useWorkspace(enabled) {
     [refresh],
   );
 
+  const pinDocument = useCallback(
+    async (id) => {
+      await api(`/documents/${id}/pin`, { method: "POST" });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const unpinDocument = useCallback(
+    async (id) => {
+      await api(`/documents/${id}/pin`, { method: "DELETE" });
+      await refresh();
+    },
+    [refresh],
+  );
+
   const renameFolder = useCallback(
     async (id, name) => {
       await api(`/folders/${id}`, { method: "PATCH", body: { name } });
@@ -261,6 +285,8 @@ export function useWorkspace(enabled) {
     renameDocument,
     deleteDocument,
     moveDocument,
+    pinDocument,
+    unpinDocument,
     renameFolder,
     deleteFolder,
     moveFolder,

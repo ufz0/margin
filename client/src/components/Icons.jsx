@@ -137,6 +137,21 @@ export const Move = (p) => (
   </Svg>
 );
 
+export const Pin = (p) => (
+  <Svg {...p}>
+    <path d="M9.4 3.5h5.2l.5 5.1 2.6 2.2V12H6.3v-1.2l2.6-2.2z" />
+    <path d="M12 12v8.5" />
+  </Svg>
+);
+
+export const PinOff = (p) => (
+  <Svg {...p}>
+    <path d="M9.4 3.5h5.2l.5 5.1 2.6 2.2V12H6.3v-1.2l2.6-2.2z" />
+    <path d="M12 12v8.5" />
+    <path d="m4 4 16 16" />
+  </Svg>
+);
+
 export const LogOut = (p) => (
   <Svg {...p}>
     <path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3" />
