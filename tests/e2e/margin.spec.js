@@ -717,6 +717,57 @@ test.describe("collaboration", () => {
     }
   });
 
+  test("shows profile pictures in the presence stack, not only initials", async ({ browser }) => {
+    test.setTimeout(120_000);
+    const aliceName = uniqueName("e2e_pic_a_");
+    const bobName = uniqueName("e2e_pic_b_");
+    const docTitle = uniqueName("Picture doc ");
+
+    const aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+
+    try {
+      await register(alice, aliceName);
+
+      await alice.getByRole("button", { name: `Account menu for ${aliceName}` }).click();
+      const menu = alice.locator(".sidebar-menu");
+      await menu.getByRole("menuitem", { name: "Manage account" }).click();
+      const manage = alice.getByRole("dialog", { name: "Manage account" });
+      await manage.locator('input[type="file"]').setInputFiles({
+        name: "face.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(TINY_PNG_BASE64, "base64"),
+      });
+      await expect(alice.locator(".sidebar-account .avatar.has-picture img")).toBeVisible();
+      await manage.getByRole("button", { name: "Close" }).click();
+      await expect(manage).toBeHidden();
+
+      await createDocument(alice, docTitle);
+      await register(bob, bobName);
+      await bob.locator(".sidebar").getByText(docTitle, { exact: true }).click();
+
+      await expect(alice.locator(".presence-text")).toHaveText("2 editing", { timeout: 15_000 });
+      await expect(bob.locator(".presence-text")).toHaveText("2 editing", { timeout: 15_000 });
+
+      // The presence entry carries the picture flag, so an account with one is
+      // an image for everyone who has the document open — including itself.
+      const avatarFor = (page, name) => page.locator(`.presence .avatar[title^="${name}"]`);
+      await expect(avatarFor(alice, aliceName)).toHaveClass(/has-picture/);
+      await expect(avatarFor(alice, aliceName).locator("img")).toBeVisible();
+      await expect(avatarFor(bob, aliceName).locator("img")).toBeVisible();
+
+      // An account without one keeps the generated initials.
+      await expect(avatarFor(bob, bobName)).not.toHaveClass(/has-picture/);
+      await expect(avatarFor(bob, bobName).locator("img")).toHaveCount(0);
+      await expect(avatarFor(alice, bobName)).not.toHaveClass(/has-picture/);
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
+  });
+
   test("deleting a document closes it live for other open editors", async ({ browser }) => {
     test.setTimeout(120_000);
     const aliceName = uniqueName("e2e_delete_alice_");

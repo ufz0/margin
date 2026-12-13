@@ -32,6 +32,9 @@ function presenceFor(user) {
     name: user?.username,
     color,
     colorLight,
+    // Matches the presence the collab server broadcasts, so a peer can tell
+    // whether to fetch this account's picture or fall back to initials.
+    hasAvatar: Boolean(user?.hasAvatar),
   };
 }
 
@@ -49,6 +52,7 @@ function collectCollaborators(provider, selfId) {
       id: person.id,
       username: person.username,
       color: person.color || FALLBACK_COLOR,
+      hasAvatar: Boolean(person.hasAvatar),
       clientId,
     };
 
@@ -75,6 +79,7 @@ function sameCollaborators(a, b) {
       left.id !== right.id ||
       left.username !== right.username ||
       left.color !== right.color ||
+      left.hasAvatar !== right.hasAvatar ||
       left.clientId !== right.clientId
     ) {
       return false;
