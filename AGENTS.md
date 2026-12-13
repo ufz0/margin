@@ -53,7 +53,7 @@ docs/       screenshots only — no prose docs
 ## Tests
 
 - `tests/api.test.js` spawns the server with a temp `DATA_DIR`, so it does not touch `.data/`. It covers auth, permissions, persistence, search, and the websocket protocol.
-- `tests/e2e` runs sequentially (`fullyParallel: false`, `workers: 1`) against one live workspace, and state is **not** reset between tests. Create uniquely named accounts/folders/documents via `helpers.js uniqueName()` and never depend on data another test created.
+- `tests/e2e` runs sequentially (`fullyParallel: false`, `workers: 1`) against one live workspace, and state is **not** reset between tests. Each run starts its dev server with a fresh temporary `DATA_DIR` (an already-running server is reused as-is), so runs never touch `.data/` or inherit state from earlier ones. Create uniquely named accounts/folders/documents via `helpers.js uniqueName()` and never depend on data another test created.
 - Selectors in e2e use accessible roles/labels (`getByRole`, `getByLabel`) and the accessible names the components emit — keep that when adding UI.
 
 ## Notes before changing
