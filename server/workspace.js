@@ -500,7 +500,17 @@ workspaceRouter.get("/tree", requireAuth, (req, res) => {
     .map((row) => String(row.document_id))
     .filter((id) => accessibleIds.has(id));
 
-  res.json({ folders, documents, pinnedIds });
+  const accessibleFolderIds = new Set(folders.map((folder) => String(folder.id)));
+  const pinnedFolderIds = db
+    .prepare(
+      `SELECT folder_id FROM user_folder_pins
+       WHERE user_id = ? ORDER BY pinned_at DESC`,
+    )
+    .all(req.user.id)
+    .map((row) => String(row.folder_id))
+    .filter((id) => accessibleFolderIds.has(id));
+
+  res.json({ folders, documents, pinnedIds, pinnedFolderIds });
 });
 
 // Pinning is a personal bookmark: it rearranges only this account's sidebar, so
@@ -529,6 +539,35 @@ workspaceRouter.delete("/documents/:id/pin", requireAuth, (req, res) => {
   db.prepare("DELETE FROM user_document_pins WHERE user_id = ? AND document_id = ?").run(
     req.user.id,
     req.params.id,
+  );
+  res.status(204).end();
+});
+
+workspaceRouter.post("/folders/:id/pin", requireAuth, (req, res) => {
+  const db = getDb();
+  const context = createAccessContext(req.user);
+  const existing = folderRow(req.params.id);
+  if (!existing || !context.canAccessFolder(existing.id, req.user)) {
+    throw new HttpError(404, "Folder not found.");
+  }
+  db.prepare(
+    `INSERT INTO user_folder_pins (user_id, folder_id, pinned_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, folder_id) DO UPDATE SET pinned_at = excluded.pinned_at`,
+  ).run(req.user.id, existing.id, Date.now());
+  res.status(204).end();
+});
+
+workspaceRouter.delete("/folders/:id/pin", requireAuth, (req, res) => {
+  const db = getDb();
+  const context = createAccessContext(req.user);
+  const existing = folderRow(req.params.id);
+  if (!existing || !context.canAccessFolder(existing.id, req.user)) {
+    throw new HttpError(404, "Folder not found.");
+  }
+  db.prepare("DELETE FROM user_folder_pins WHERE user_id = ? AND folder_id = ?").run(
+    req.user.id,
+    existing.id,
   );
   res.status(204).end();
 });

@@ -148,18 +148,22 @@ function flattenFolderOptions(index) {
   return options;
 }
 
-export function buildSidebarTree(folders, documents, pinnedIds) {
+export function buildSidebarTree(folders, documents, pinnedIds, pinnedFolderIds) {
   const folderIndex = createFolderIndex(folders);
   const documentIndex = createDocumentIndex(documents, folderIndex.foldersById);
+
+  const resolve = (ids, byId) =>
+    (Array.isArray(ids) ? ids : [])
+      .map((id) => byId.get(String(id)))
+      .filter(Boolean);
 
   return {
     ...folderIndex,
     ...documentIndex,
     // Pins keep the order they were set in; ids the tree no longer contains
     // simply drop out.
-    pinnedDocuments: (Array.isArray(pinnedIds) ? pinnedIds : [])
-      .map((id) => documentIndex.documentsById.get(String(id)))
-      .filter(Boolean),
+    pinnedDocuments: resolve(pinnedIds, documentIndex.documentsById),
+    pinnedFolders: resolve(pinnedFolderIds, folderIndex.foldersById),
     folderOptions: flattenFolderOptions(folderIndex),
     folderCount: folderIndex.foldersById.size,
     documentCount: (Array.isArray(documents) ? documents : []).filter(Boolean).length,
@@ -343,7 +347,7 @@ function FolderNode({
   );
 }
 
-export function DocumentRow({
+function DocumentRow({
   document,
   depth,
   activeDocumentId,
@@ -417,6 +421,92 @@ export function DocumentRow({
           className="tree-row-more icon-btn sm"
           onClick={(event) => onOpenRowMenu(event, { kind: "document", item: document })}
           aria-label={`More actions for ${title}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpenKey === menuKey}
+          title="More actions"
+        >
+          <MoreHorizontal size={16} />
+        </button>
+      </div>
+    </li>
+  );
+}
+
+/**
+ * One row in the sidebar's Pinned section. A pinned folder toggles in the tree
+ * rather than opening, and neither kind is dragged from here — the row in the
+ * tree is still the drag source.
+ */
+export function PinnedRow({
+  item,
+  kind,
+  currentUserId,
+  menuOpenKey,
+  expanded,
+  dragging,
+  onActivate,
+  onOpenRowMenu,
+}) {
+  const id = String(item.id);
+  const isFolder = kind === "folder";
+  const label = isFolder ? folderDisplayName(item) : documentDisplayTitle(item);
+  const owned = currentUserId != null && String(item.createdBy) === String(currentUserId);
+  const menuKey = `${isFolder ? "folder" : "document"}:${id}`;
+  const restricted = item.visibility === "restricted";
+  const restrictedLabel = isFolder ? "Restricted folder" : "Restricted document";
+  const ownedLabel = isFolder ? "You own this folder" : "You own this document";
+
+  return (
+    <li className="tree-item">
+      <div
+        className={`tree-row ${isFolder ? "tree-folder" : "tree-doc"}${
+          menuOpenKey === menuKey ? " is-menu-open" : ""
+        }${owned ? " is-owned" : ""}${dragging ? " is-dragging" : ""}`}
+      >
+        <button
+          type="button"
+          className="tree-row-main"
+          onClick={onActivate}
+          aria-expanded={isFolder ? expanded : undefined}
+          title={label}
+        >
+          {isFolder ? (
+            <span className="tree-chevron" aria-hidden="true">
+              {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </span>
+          ) : (
+            <span className="tree-chevron-spacer" aria-hidden="true" />
+          )}
+          <span className="tree-icon" aria-hidden="true">
+            {isFolder ? (
+              expanded ? (
+                <FolderOpen size={16} />
+              ) : (
+                <Folder size={16} />
+              )
+            ) : (
+              <FileText size={16} />
+            )}
+          </span>
+          <span className="tree-label">{label}</span>
+          {owned ? (
+            <span className="tree-owner-badge" title={ownedLabel} aria-hidden="true">
+              You
+            </span>
+          ) : null}
+          {restricted ? (
+            <span className="tree-lock" title={restrictedLabel} aria-label={restrictedLabel}>
+              <Lock size={12} />
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          className="tree-row-more icon-btn sm"
+          onClick={(event) =>
+            onOpenRowMenu(event, { kind: isFolder ? "folder" : "document", item })
+          }
+          aria-label={`More actions for ${label}`}
           aria-haspopup="menu"
           aria-expanded={menuOpenKey === menuKey}
           title="More actions"

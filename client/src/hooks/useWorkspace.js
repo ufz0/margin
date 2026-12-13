@@ -2,13 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { markdownImportTitle, readMarkdownFile } from "../lib/markdownImport";
 
-const emptyTree = { folders: [], documents: [], pinnedIds: [] };
+const emptyTree = { folders: [], documents: [], pinnedIds: [], pinnedFolderIds: [] };
 
 function treeFrom(data) {
   return {
     folders: data.folders ?? [],
     documents: data.documents ?? [],
     pinnedIds: data.pinnedIds ?? [],
+    pinnedFolderIds: data.pinnedFolderIds ?? [],
   };
 }
 
@@ -250,6 +251,22 @@ export function useWorkspace(enabled) {
     [refresh],
   );
 
+  const pinFolder = useCallback(
+    async (id) => {
+      await api(`/folders/${id}/pin`, { method: "POST" });
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const unpinFolder = useCallback(
+    async (id) => {
+      await api(`/folders/${id}/pin`, { method: "DELETE" });
+      await refresh();
+    },
+    [refresh],
+  );
+
   const renameFolder = useCallback(
     async (id, name) => {
       await api(`/folders/${id}`, { method: "PATCH", body: { name } });
@@ -287,6 +304,8 @@ export function useWorkspace(enabled) {
     moveDocument,
     pinDocument,
     unpinDocument,
+    pinFolder,
+    unpinFolder,
     renameFolder,
     deleteFolder,
     moveFolder,

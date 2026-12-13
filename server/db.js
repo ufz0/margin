@@ -115,6 +115,15 @@ const SCHEMA = `
 
   CREATE INDEX IF NOT EXISTS idx_user_document_pins_user ON user_document_pins(user_id, pinned_at DESC);
 
+  CREATE TABLE IF NOT EXISTS user_folder_pins (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    pinned_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, folder_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_user_folder_pins_user ON user_folder_pins(user_id, pinned_at DESC);
+
   CREATE TABLE IF NOT EXISTS document_images (
     id TEXT PRIMARY KEY,
     document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,

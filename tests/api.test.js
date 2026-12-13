@@ -2007,6 +2007,60 @@ test("pins are per account, move to the top when re-pinned, and go with the docu
   assert.equal(ownerPinRows(), 0);
 });
 
+test("folder pins are per account, respect access, and go with the folder", async () => {
+  const { client: ownerClient, user: owner } = await registerUser(createClient(), "fpin-owner");
+  const { client: guestClient } = await registerUser(createClient(), "fpin-guest");
+
+  const folder = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Pinned folder", parentId: null },
+    })
+  ).body.folder;
+  const privateFolder = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Private folder", parentId: null, visibility: "restricted" },
+    })
+  ).body.folder;
+
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedFolderIds, []);
+  assert.equal(
+    (await ownerClient.request(`/api/folders/${folder.id}/pin`, { method: "POST" })).status,
+    204,
+  );
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedFolderIds, [folder.id]);
+
+  // A folder the account cannot open cannot be pinned either.
+  const denied = await guestClient.request(`/api/folders/${privateFolder.id}/pin`, {
+    method: "POST",
+  });
+  assert.equal(denied.status, 404);
+
+  // A workspace folder can be pinned by anyone who can open it, not only by
+  // its owner, and the pin is still that account's own.
+  assert.equal(
+    (await guestClient.request(`/api/folders/${folder.id}/pin`, { method: "POST" })).status,
+    204,
+  );
+  assert.deepEqual((await guestClient.request("/api/tree")).body.pinnedFolderIds, [folder.id]);
+
+  const ownerPinRows = () => {
+    const database = new DatabaseSync(path.join(dataDir, "margin.db"), { readOnly: true });
+    try {
+      return database
+        .prepare("SELECT COUNT(*) AS count FROM user_folder_pins WHERE user_id = ?")
+        .get(owner.id).count;
+    } finally {
+      database.close();
+    }
+  };
+
+  assert.equal(ownerPinRows(), 1);
+  await ownerClient.request(`/api/folders/${folder.id}`, { method: "DELETE" });
+  assert.equal(ownerPinRows(), 0);
+});
+
 test("folder permissions constrain descendants and document invite lists", async () => {
   const { client: ownerClient, user: owner } = await registerUser(
     createClient(),

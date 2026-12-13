@@ -389,21 +389,24 @@ test.describe("workspace tree", () => {
     await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
   });
 
-  test("pins a document into its own Pinned section and unpins it again", async ({ page }) => {
+  test("pins documents and folders into a collapsible Pinned section", async ({ page }) => {
     const username = uniqueName("e2e_pin_");
     const title = uniqueName("Pinned doc ");
+    const folderName = uniqueName("Pinned folder ");
 
     await register(page, username);
     await createDocument(page, title);
+    await createFolder(page, folderName);
 
-    const row = page.locator(".sidebar .tree-doc").filter({ hasText: title }).first();
     await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
 
-    const openMenu = async () => {
+    const row = (name) => page.locator(".sidebar .tree-row").filter({ hasText: name }).first();
+
+    const openMenu = async (name) => {
       // The row sits below the fold in a busy workspace; bringing it into view
       // first keeps the More button clear of the sticky sidebar header.
-      await row.scrollIntoViewIfNeeded();
-      await row.getByRole("button", { name: `More actions for ${title}` }).click();
+      await row(name).scrollIntoViewIfNeeded();
+      await row(name).getByRole("button", { name: `More actions for ${name}` }).click();
       const menu = page.locator(".sidebar-menu");
       await expect(menu).toBeVisible();
       return menu;
@@ -412,24 +415,44 @@ test.describe("workspace tree", () => {
     // The icon is part of the contract: pinning has to change it, not just the label.
     const iconMarkup = (item) => item.locator(".menu-icon svg").evaluate((svg) => svg.innerHTML);
 
-    let menu = await openMenu();
+    let menu = await openMenu(folderName);
+    await menu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+    await page.waitForTimeout(400);
+
+    menu = await openMenu(title);
     const pinItem = menu.getByRole("menuitem", { name: "Pin", exact: true });
     await expect(pinItem).toBeVisible();
     const pinIcon = await iconMarkup(pinItem);
-
     await pinItem.click();
 
     const pinned = page.locator(".sidebar-pinned");
     await expect(pinned).toBeVisible();
     await expect(pinned.locator(".sidebar-section-title")).toHaveText("Pinned");
-    await expect(pinned.locator(".tree-label")).toHaveText([title]);
+    // Folders are listed before documents.
+    await expect(pinned.locator(".tree-label")).toHaveText([folderName, title]);
 
-    menu = await openMenu();
+    // The pinned document's own menu now offers Unpin with a different icon.
+    menu = await openMenu(title);
     const unpinItem = menu.getByRole("menuitem", { name: "Unpin", exact: true });
     await expect(unpinItem).toBeVisible();
     expect(await iconMarkup(unpinItem)).not.toBe(pinIcon);
+    await page.keyboard.press("Escape");
 
-    await unpinItem.click();
+    // The heading collapses the list and brings it back.
+    const heading = pinned.getByRole("button", { name: "Pinned", exact: true });
+    await expect(heading).toHaveAttribute("aria-expanded", "true");
+    await heading.click();
+    await expect(heading).toHaveAttribute("aria-expanded", "false");
+    await expect(pinned.locator(".tree-label")).toHaveCount(0);
+    await heading.click();
+    await expect(pinned.locator(".tree-label")).toHaveCount(2);
+
+    // Unpinning both empties the section away.
+    menu = await openMenu(title);
+    await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+    await page.waitForTimeout(400);
+    menu = await openMenu(folderName);
+    await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
     await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
   });
 
