@@ -806,6 +806,47 @@ test.describe("offline editing", () => {
       .toBe(true);
   });
 
+  // The browser's `online` event is the fast path back to the server, but it can be
+  // missed — after sleep/wake or an interface change the page can stay disconnected
+  // with no follow-up signal at all. A synthetic `offline` event reproduces that
+  // disconnect without ever dispatching `online`: the exact state that used to
+  // strand the tab on "Offline" until a manual reload.
+  test("reconnects when the connection drops and the browser never signals coming back online", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const username = uniqueName("e2e_recover_");
+    const title = uniqueName("Recovery ");
+    const typedAfter = uniqueName("afterrecover");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await typeEditorLines(page, ["online first"]);
+    await expect(page.locator(".conn-status")).toHaveCount(0);
+
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await expect(page.locator(".conn-status")).toContainText("Offline", { timeout: 30_000 });
+
+    // No `online` event is dispatched; the app's own recovery has to bring the
+    // connection back while navigator.onLine is still true.
+    await expect(page.locator(".conn-status")).toHaveCount(0, { timeout: 30_000 });
+
+    // Edits reach the server again once the connection is back.
+    await typeEditorLines(page, [typedAfter]);
+    await expect
+      .poll(
+        async () => {
+          const results = await page.evaluate(async (searchTerm) => {
+            const response = await fetch(`/api/search?q=${encodeURIComponent(searchTerm)}`);
+            return response.json();
+          }, typedAfter);
+          return results.results?.some((result) => result.snippet.includes(typedAfter)) ?? false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+  });
+
   test("discards the offline buffer when the account signs out", async ({ page }) => {
     test.setTimeout(120_000);
     const username = uniqueName("e2e_signout_");
