@@ -102,9 +102,10 @@ and uploaded images live in the named `margin-data` volume.
 ```
 
 `setup.sh` always rebuilds both images with `docker compose build --no-cache`. If the services are
-already running, it recreates the containers from the fresh images; otherwise it starts them. It
-waits until both `/api/health` and the frontend HTML are reachable before returning, then prints
-the service status.
+already running, it recreates the containers from the fresh images; otherwise it starts them.
+Images replaced by the rebuild are removed afterwards, unless a container still references them.
+It waits until both `/api/health` and the frontend HTML are reachable before returning, then
+prints the service status.
 
 To use a different frontend host port, set `MARGIN_PORT` in `.env` (for example
 `MARGIN_PORT=8080`). `COOKIE_SECURE=true` should be set when running behind HTTPS.
