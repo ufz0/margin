@@ -22,12 +22,14 @@
 
 /* ---------- Header ---------- */
 
+/* The header is inset left and top so the brand keeps its 16px logo offset
+   while its hover fill lines up with the document rows below it. */
 .sidebar-header {
   display: flex;
   flex: none;
   align-items: center;
   gap: 6px;
-  padding: 16px 12px 10px 16px;
+  padding: 12px 12px 10px 8px;
 }
 
 .sidebar-brand {
@@ -36,13 +38,17 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  line-height: 1.2;
+  text-align: left;
+  transition: background-color 140ms ease;
 }
 
-.sidebar-brand-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.2;
+.sidebar-brand:hover {
+  background: var(--bg-hover);
 }
 
 .sidebar-wordmark {
@@ -132,6 +138,22 @@
   letter-spacing: 0.01em;
 }
 
+/* Only the heading text collapses the section, so the toggle hugs its label
+   rather than stretching across the row. */
+.sidebar-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px 2px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.sidebar-section-toggle:hover {
+  color: var(--text);
+}
+
 .sidebar-section-actions {
   display: flex;
   align-items: center;
@@ -142,6 +164,23 @@
   width: 28px;
   height: 28px;
   border-radius: 6px;
+}
+
+/* Pinned documents sit above the tree and stay put while it scrolls. The list
+   scrolls on its own once it outgrows the space, so a long pinned list can
+   never squeeze the document tree away. */
+.sidebar-pinned {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 6px;
+}
+
+.sidebar-pinned-list {
+  max-height: 34vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .sidebar-nav {
@@ -256,7 +295,7 @@
   font-size: 11px;
 }
 
-.tree-row.tree-doc.is-dragging {
+.tree-row.is-dragging {
   opacity: 0.42;
 }
 

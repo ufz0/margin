@@ -137,6 +137,21 @@ export const Move = (p) => (
   </Svg>
 );
 
+export const Pin = (p) => (
+  <Svg {...p}>
+    <path d="M9.4 3.5h5.2l.5 5.1 2.6 2.2V12H6.3v-1.2l2.6-2.2z" />
+    <path d="M12 12v8.5" />
+  </Svg>
+);
+
+export const PinOff = (p) => (
+  <Svg {...p}>
+    <path d="M9.4 3.5h5.2l.5 5.1 2.6 2.2V12H6.3v-1.2l2.6-2.2z" />
+    <path d="M12 12v8.5" />
+    <path d="m4 4 16 16" />
+  </Svg>
+);
+
 export const LogOut = (p) => (
   <Svg {...p}>
     <path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3" />
@@ -190,6 +205,21 @@ export const Users = (p) => (
     <path d="M3.5 19a5.5 5.5 0 0 1 11 0" />
     <path d="M16 5.2a3.2 3.2 0 0 1 0 6.1" />
     <path d="M17.5 13.6a5.5 5.5 0 0 1 3 5" />
+  </Svg>
+);
+
+export const User = (p) => (
+  <Svg {...p}>
+    <circle cx="12" cy="8" r="3.6" />
+    <path d="M5.5 19.5a6.5 6.5 0 0 1 13 0" />
+  </Svg>
+);
+
+export const Upload = (p) => (
+  <Svg {...p}>
+    <path d="M12 15V4.5" />
+    <path d="m7.5 9 4.5-4.5L16.5 9" />
+    <path d="M4.5 16.5v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2" />
   </Svg>
 );
 

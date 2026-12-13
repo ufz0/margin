@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DB_PATH, ensureDataDirs } from "./config.js";
+import { hasAvatar } from "./avatars.js";
 import { readDocumentText } from "./ydoc.js";
 
 let db = null;
@@ -104,6 +105,24 @@ const SCHEMA = `
   );
 
   CREATE INDEX IF NOT EXISTS idx_document_access_user ON document_access(user_id);
+
+  CREATE TABLE IF NOT EXISTS user_document_pins (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    pinned_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, document_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_user_document_pins_user ON user_document_pins(user_id, pinned_at DESC);
+
+  CREATE TABLE IF NOT EXISTS user_folder_pins (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    pinned_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, folder_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_user_folder_pins_user ON user_folder_pins(user_id, pinned_at DESC);
 
   CREATE TABLE IF NOT EXISTS document_images (
     id TEXT PRIMARY KEY,
@@ -271,6 +290,7 @@ export function toUser(row) {
     isAdmin: Boolean(row.is_admin),
     disabled: Boolean(row.is_disabled),
     mustChangePassword: Boolean(row.must_change_password),
+    hasAvatar: hasAvatar(row.id),
     createdAt: row.created_at,
   };
 }

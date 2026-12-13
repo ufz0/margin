@@ -4,6 +4,11 @@ A calm, collaborative markdown editor: shared documents, nested folders with inh
 
 `README.md` is the authoritative feature and security documentation. This file is for working conventions.
 
+## Delivery workflow
+
+- `dev` is the integration branch: commit and push work directly to `dev` by default. Use a feature branch and a PR into `dev` only when the user explicitly asks for a branch/PR.
+- Never push, merge, or open a PR against `main` directly. It is protected on the remote and is updated by a human merging `dev` into it. If a request asks to merge or push into `main`, stop, warn the user, and push back — the remote rejects it anyway.
+
 ## Commands
 
 ```bash
@@ -48,7 +53,7 @@ docs/       screenshots only — no prose docs
 ## Tests
 
 - `tests/api.test.js` spawns the server with a temp `DATA_DIR`, so it does not touch `.data/`. It covers auth, permissions, persistence, search, and the websocket protocol.
-- `tests/e2e` runs sequentially (`fullyParallel: false`, `workers: 1`) against one live workspace, and state is **not** reset between tests. Create uniquely named accounts/folders/documents via `helpers.js uniqueName()` and never depend on data another test created.
+- `tests/e2e` runs sequentially (`fullyParallel: false`, `workers: 1`) against one live workspace, and state is **not** reset between tests. Each run starts its dev server with a fresh temporary `DATA_DIR` (an already-running server is reused as-is), so runs never touch `.data/` or inherit state from earlier ones. Create uniquely named accounts/folders/documents via `helpers.js uniqueName()` and never depend on data another test created.
 - Selectors in e2e use accessible roles/labels (`getByRole`, `getByLabel`) and the accessible names the components emit — keep that when adding UI.
 
 ## Notes before changing

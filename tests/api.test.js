@@ -224,6 +224,7 @@ function assertUserShape(user) {
     "color",
     "createdAt",
     "disabled",
+    "hasAvatar",
     "id",
     "isAdmin",
     "mustChangePassword",
@@ -235,6 +236,7 @@ function assertUserShape(user) {
   assert.equal(typeof user.isAdmin, "boolean");
   assert.equal(typeof user.disabled, "boolean");
   assert.equal(typeof user.mustChangePassword, "boolean");
+  assert.equal(typeof user.hasAvatar, "boolean");
   assert.equal(typeof user.createdAt, "number");
 }
 
@@ -944,6 +946,100 @@ test("the workspace owner cannot delete their own account", async () => {
   assert.equal(response.status, 403);
   assert.match(response.body.error, /owner/i);
   assert.equal((await adminSession.client.request("/api/auth/me")).status, 200);
+});
+
+test("users can set, replace and remove their profile picture", async () => {
+  const member = await registerUser();
+  assert.equal(member.user.hasAvatar, false);
+  assert.equal(
+    (await member.client.request(`/api/users/${member.user.id}/avatar`)).status,
+    404,
+  );
+
+  const uploaded = await member.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(uploaded.status, 200, JSON.stringify(uploaded.body));
+  assert.equal(uploaded.body.user.hasAvatar, true);
+  assertUserShape(uploaded.body.user);
+
+  const fetched = await fetch(`${baseUrl}/api/users/${member.user.id}/avatar`, {
+    headers: { Cookie: member.client.jar.header() },
+  });
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), TINY_PNG);
+
+  // Another member sees the picture; anonymous callers do not.
+  const other = await registerUser();
+  assert.equal(
+    (await other.client.request(`/api/users/${member.user.id}/avatar`)).status,
+    200,
+  );
+  assert.equal(
+    (await fetch(`${baseUrl}/api/users/${member.user.id}/avatar`)).status,
+    401,
+  );
+
+  // A new picture replaces the old file instead of stacking up.
+  const gif = Buffer.concat([Buffer.from("GIF89a", "ascii"), Buffer.alloc(64)]);
+  const replaced = await member.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: gif,
+    headers: { "Content-Type": "image/gif" },
+  });
+  assert.equal(replaced.status, 200);
+  const fetchedGif = await fetch(`${baseUrl}/api/users/${member.user.id}/avatar`, {
+    headers: { Cookie: member.client.jar.header() },
+  });
+  assert.equal(fetchedGif.headers.get("content-type"), "image/gif");
+  assert.deepEqual(await fs.readdir(path.join(dataDir, "avatars")), [
+    `${member.user.id}.gif`,
+  ]);
+
+  // Removing falls back to the generated avatar.
+  const removed = await member.client.request("/api/auth/avatar", { method: "DELETE" });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.user.hasAvatar, false);
+  assert.equal(
+    (await member.client.request(`/api/users/${member.user.id}/avatar`)).status,
+    404,
+  );
+  assert.deepEqual(await fs.readdir(path.join(dataDir, "avatars")), []);
+
+  // Garbage and oversized uploads are rejected.
+  const garbage = await member.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: Buffer.from("not an image at all"),
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(garbage.status, 415);
+  const oversized = await member.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: Buffer.alloc(5 * 1024 * 1024 + 64),
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(oversized.status, 413);
+
+  // Deleting an account removes its picture from disk.
+  const doomed = await registerUser();
+  await doomed.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(
+    (
+      await adminSession.client.request(`/api/admin/users/${doomed.user.id}`, {
+        method: "DELETE",
+      })
+    ).status,
+    204,
+  );
+  const files = await fs.readdir(path.join(dataDir, "avatars"));
+  assert.equal(files.includes(`${doomed.user.id}.png`), false);
 });
 
 test("an account created by an admin must change its temporary password before first use", async () => {
@@ -1821,6 +1917,148 @@ test("only document owners can move files", async () => {
   });
   assert.equal(moved.status, 200);
   assert.equal(moved.body.document.folderId, folder.id);
+});
+
+test("pins are per account, move to the top when re-pinned, and go with the document", async () => {
+  const { client: ownerClient, user: owner } = await registerUser(createClient(), "pin-owner");
+  const { client: guestClient } = await registerUser(createClient(), "pin-guest");
+
+  const document = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Pinned file" },
+    })
+  ).body.document;
+  const other = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Second file" },
+    })
+  ).body.document;
+
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedIds, []);
+  assert.equal(
+    (await ownerClient.request(`/api/documents/${document.id}/pin`, { method: "POST" })).status,
+    204,
+  );
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedIds, [document.id]);
+
+  // The pin belongs to the account that set it, and a workspace document can be
+  // pinned by anyone who can open it rather than only by its owner.
+  assert.deepEqual((await guestClient.request("/api/tree")).body.pinnedIds, []);
+  assert.equal(
+    (await guestClient.request(`/api/documents/${other.id}/pin`, { method: "POST" })).status,
+    204,
+  );
+  assert.deepEqual((await guestClient.request("/api/tree")).body.pinnedIds, [other.id]);
+
+  // Pinning again keeps a single row and lifts the document to the top.
+  await delay(5);
+  await ownerClient.request(`/api/documents/${other.id}/pin`, { method: "POST" });
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedIds, [
+    other.id,
+    document.id,
+  ]);
+
+  // Renaming leaves the pin where it is.
+  await ownerClient.request(`/api/documents/${document.id}`, {
+    method: "PATCH",
+    body: { title: "Renamed file" },
+  });
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedIds, [
+    other.id,
+    document.id,
+  ]);
+
+  // Unpinning removes only that document.
+  assert.equal(
+    (await ownerClient.request(`/api/documents/${document.id}/pin`, { method: "DELETE" })).status,
+    204,
+  );
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedIds, [other.id]);
+
+  // A document the account cannot open cannot be pinned either.
+  const restricted = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Private file", visibility: "restricted" },
+    })
+  ).body.document;
+  const denied = await guestClient.request(`/api/documents/${restricted.id}/pin`, {
+    method: "POST",
+  });
+  assert.equal(denied.status, 404);
+
+  // The tree filter would hide a stale row anyway, so the cascade is counted
+  // in the database where it is actually observable.
+  const ownerPinRows = () => {
+    const database = new DatabaseSync(path.join(dataDir, "margin.db"), { readOnly: true });
+    try {
+      return database
+        .prepare("SELECT COUNT(*) AS count FROM user_document_pins WHERE user_id = ?")
+        .get(owner.id).count;
+    } finally {
+      database.close();
+    }
+  };
+
+  assert.equal(ownerPinRows(), 1);
+  await ownerClient.request(`/api/documents/${other.id}`, { method: "DELETE" });
+  assert.equal(ownerPinRows(), 0);
+});
+
+test("folder pins are per account, respect access, and go with the folder", async () => {
+  const { client: ownerClient, user: owner } = await registerUser(createClient(), "fpin-owner");
+  const { client: guestClient } = await registerUser(createClient(), "fpin-guest");
+
+  const folder = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Pinned folder", parentId: null },
+    })
+  ).body.folder;
+  const privateFolder = (
+    await ownerClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Private folder", parentId: null, visibility: "restricted" },
+    })
+  ).body.folder;
+
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedFolderIds, []);
+  assert.equal(
+    (await ownerClient.request(`/api/folders/${folder.id}/pin`, { method: "POST" })).status,
+    204,
+  );
+  assert.deepEqual((await ownerClient.request("/api/tree")).body.pinnedFolderIds, [folder.id]);
+
+  // A folder the account cannot open cannot be pinned either.
+  const denied = await guestClient.request(`/api/folders/${privateFolder.id}/pin`, {
+    method: "POST",
+  });
+  assert.equal(denied.status, 404);
+
+  // A workspace folder can be pinned by anyone who can open it, not only by
+  // its owner, and the pin is still that account's own.
+  assert.equal(
+    (await guestClient.request(`/api/folders/${folder.id}/pin`, { method: "POST" })).status,
+    204,
+  );
+  assert.deepEqual((await guestClient.request("/api/tree")).body.pinnedFolderIds, [folder.id]);
+
+  const ownerPinRows = () => {
+    const database = new DatabaseSync(path.join(dataDir, "margin.db"), { readOnly: true });
+    try {
+      return database
+        .prepare("SELECT COUNT(*) AS count FROM user_folder_pins WHERE user_id = ?")
+        .get(owner.id).count;
+    } finally {
+      database.close();
+    }
+  };
+
+  assert.equal(ownerPinRows(), 1);
+  await ownerClient.request(`/api/folders/${folder.id}`, { method: "DELETE" });
+  assert.equal(ownerPinRows(), 0);
 });
 
 test("folder permissions constrain descendants and document invite lists", async () => {

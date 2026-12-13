@@ -66,6 +66,7 @@ function serverPresence(user) {
     name: user.username,
     color,
     colorLight: `${color}33`,
+    hasAvatar: Boolean(user?.hasAvatar),
   };
 }
 

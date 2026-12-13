@@ -11,6 +11,7 @@ import {
 const FALLBACK_COLOR = "#8b877c";
 const CACHE_ORIGIN = "offline-cache";
 const STORE_WRITE_DEBOUNCE_MS = 200;
+const RECOVERY_CHECK_MS = 5000;
 
 function collabUrl() {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
@@ -31,6 +32,9 @@ function presenceFor(user) {
     name: user?.username,
     color,
     colorLight,
+    // Matches the presence the collab server broadcasts, so a peer can tell
+    // whether to fetch this account's picture or fall back to initials.
+    hasAvatar: Boolean(user?.hasAvatar),
   };
 }
 
@@ -48,6 +52,7 @@ function collectCollaborators(provider, selfId) {
       id: person.id,
       username: person.username,
       color: person.color || FALLBACK_COLOR,
+      hasAvatar: Boolean(person.hasAvatar),
       clientId,
     };
 
@@ -74,6 +79,7 @@ function sameCollaborators(a, b) {
       left.id !== right.id ||
       left.username !== right.username ||
       left.color !== right.color ||
+      left.hasAvatar !== right.hasAvatar ||
       left.clientId !== right.clientId
     ) {
       return false;
@@ -221,6 +227,9 @@ export function useCollaboration({ documentId, user }) {
     // browser; once a sync completes the buffer is dropped, because the reconnect
     // handshake has carried it to the server.
     let buffered = false;
+    // Terminal close codes (session ended, access removed, document gone): the
+    // recovery net below deliberately leaves these closed.
+    let terminalClosed = false;
     let writeChain = Promise.resolve();
     let writeTimer = 0;
 
@@ -260,9 +269,17 @@ export function useCollaboration({ documentId, user }) {
     };
 
     // Updates arriving from the provider are already on the server; only what is typed
-    // here while the socket is closed needs buffering.
+    // here while the connection is unusable needs buffering. A socket can still claim
+    // to be synced while the browser knows the network is gone — those edits cannot
+    // reach the server either, so they are buffered as well.
     const handleDocUpdate = (update, origin) => {
-      if (origin === provider || origin === CACHE_ORIGIN || provider.synced) return;
+      if (
+        origin === provider ||
+        origin === CACHE_ORIGIN ||
+        (provider.synced && navigator.onLine)
+      ) {
+        return;
+      }
       buffered = true;
       scheduleStore();
     };
@@ -295,6 +312,7 @@ export function useCollaboration({ documentId, user }) {
         setEverSynced(true);
         setConnectionError(false);
         setClosedInfo(null);
+        terminalClosed = false;
         dropBuffer();
       }
     };
@@ -306,6 +324,7 @@ export function useCollaboration({ documentId, user }) {
     const handleClose = (event) => {
       const code = event && typeof event === "object" ? event.code : undefined;
       if (code === 4401 || code === 4403 || code === 4404) {
+        terminalClosed = true;
         setClosedInfo({ code, reason: event.reason || "" });
         setStatus("disconnected");
         setSynced(false);
@@ -341,6 +360,18 @@ export function useCollaboration({ documentId, user }) {
     window.addEventListener("online", handleBrowserOnline);
     if (!navigator.onLine) provider.disconnect();
 
+    // The `online` event is the fast path, but browsers occasionally miss it —
+    // after sleep/wake or an interface change the tab can sit disconnected with
+    // the provider's `shouldConnect` false and no further signal. This net
+    // reconnects whenever the provider is idle while the browser says the network
+    // is back, so a disconnect can never strand the tab until a manual reload.
+    // Terminal closes (session ended, access removed, document gone) stay closed.
+    const recoveryTimer = window.setInterval(() => {
+      if (disposed || terminalClosed || !navigator.onLine) return;
+      if (provider.wsconnected || provider.wsconnecting) return;
+      provider.connect();
+    }, RECOVERY_CHECK_MS);
+
     setSession({ ydoc, provider, ytext });
     setText(ytext.toString());
     setStatus("connecting");
@@ -372,6 +403,7 @@ export function useCollaboration({ documentId, user }) {
       // so the snapshot is taken before the document is destroyed.
       if (buffered) storeBuffer(Y.encodeStateAsUpdate(ydoc));
 
+      window.clearInterval(recoveryTimer);
       window.removeEventListener("offline", handleBrowserOffline);
       window.removeEventListener("online", handleBrowserOnline);
       ytext.unobserve(handleText);

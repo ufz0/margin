@@ -28,6 +28,7 @@ import { imageUploads, insertImageMarkdown } from "./imageSupport.js";
 import SelectionToolbar from "./SelectionToolbar.jsx";
 import AccessDialog from "../components/AccessDialog.jsx";
 import ShareDialog from "../components/ShareDialog.jsx";
+import UserAvatar from "../components/UserAvatar.jsx";
 import ImageDialog from "./ImageDialog.jsx";
 import "./editor.css";
 
@@ -762,16 +763,17 @@ export default function EditorPane({
                 const label =
                   person.id === user?.id ? `${person.username} (you)` : person.username;
                 return (
-                  <span
+                  <UserAvatar
                     key={person.id}
-                    className="avatar sm collab-avatar"
-                    style={{ backgroundColor: person.color }}
+                    user={person}
+                    size="sm"
+                    className="collab-avatar"
+                    initials={initialsFor(person.username)}
                     title={label}
-                    aria-label={label}
+                    ariaLabel={label}
                     role="img"
-                  >
-                    {initialsFor(person.username)}
-                  </span>
+                    ariaHidden={false}
+                  />
                 );
               })}
               {extraPeople > 0 ? (

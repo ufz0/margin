@@ -125,40 +125,54 @@ test.describe("accounts", () => {
     await expect(page.locator(".sidebar-username")).toHaveText(username, { timeout: 15_000 });
   });
 
-  test("account menu manages username, password and account deletion", async ({ page }) => {
-    const username = uniqueName("e2e_account_");
+  test("manage account window changes username, password and profile picture", async ({
+    page,
+  }) => {
+    const username = uniqueName("e2e_manage_");
     await register(page, username);
 
-    // The menu shows the account info above the actions. The info header sits
-    // outside the role="menu" element, so anchor on the menu container.
+    // The menu keeps the account info header and offers one account entry.
+    // The info header sits outside the role="menu" element, so anchor on the
+    // menu container.
     await page.getByRole("button", { name: `Account menu for ${username}` }).click();
     const menu = page.locator(".sidebar-menu");
     await expect(menu).toBeVisible();
     await expect(menu.locator(".sidebar-menu-account-name")).toHaveText(username);
     await expect(menu.getByText(/^Joined /)).toBeVisible();
-    await expect(menu.getByRole("menuitem", { name: "Change username" })).toBeVisible();
-    await expect(menu.getByRole("menuitem", { name: "Change password" })).toBeVisible();
-    await expect(menu.getByRole("menuitem", { name: "Delete account" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Manage account" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Change username" })).toHaveCount(0);
+    await expect(menu.getByRole("menuitem", { name: "Delete account" })).toHaveCount(0);
+
+    await menu.getByRole("menuitem", { name: "Manage account" }).click();
+    const dialog = page.getByRole("dialog", { name: "Manage account" });
+    await expect(dialog).toBeVisible();
+
+    // A profile picture shows up right away; removing falls back to initials.
+    await dialog.locator('input[type="file"]').setInputFiles({
+      name: "face.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(TINY_PNG_BASE64, "base64"),
+    });
+    await expect(page.locator(".sidebar-account .avatar.has-picture img")).toBeVisible();
+    await expect(
+      dialog.locator(".manage-account-picture .avatar.has-picture img"),
+    ).toBeVisible();
+    await dialog.getByRole("button", { name: "Remove" }).click();
+    await expect(page.locator(".sidebar-account .avatar.has-picture img")).toHaveCount(0);
 
     // Change the username; the workspace follows immediately.
-    await menu.getByRole("menuitem", { name: "Change username" }).click();
-    let dialog = page.getByRole("dialog", { name: "Change username" });
-    await expect(dialog).toBeVisible();
     const renamed = uniqueName("e2e_renamed_");
     await dialog.getByLabel("New username").fill(renamed);
     await dialog.getByRole("button", { name: "Save changes" }).click();
-    await expect(dialog).toBeHidden();
     await expect(page.locator(".sidebar-username")).toHaveText(renamed);
 
-    // Change the password.
-    await page.getByRole("button", { name: `Account menu for ${renamed}` }).click();
-    await page.getByRole("menuitem", { name: "Change password" }).click();
-    dialog = page.getByRole("dialog", { name: "Change password" });
-    await expect(dialog).toBeVisible();
+    // Change the password; the window stays open and confirms.
     await dialog.getByLabel("Current password").fill(PASSWORD);
     await dialog.getByLabel("New password", { exact: true }).fill("e2e-changed-pass-1");
     await dialog.getByLabel("Confirm new password").fill("e2e-changed-pass-1");
     await dialog.getByRole("button", { name: "Update password" }).click();
+    await expect(dialog.getByText(/Password updated/)).toBeVisible();
+    await dialog.getByRole("button", { name: "Close" }).click();
     await expect(dialog).toBeHidden();
 
     // The new password works after signing out and back in.
@@ -166,13 +180,13 @@ test.describe("accounts", () => {
     await signIn(page, renamed, "e2e-changed-pass-1");
     await expect(page.locator(".sidebar-username")).toHaveText(renamed);
 
-    // Deleting the account ends at the sign-in screen.
+    // The danger zone deletes the account and ends at the sign-in screen.
     await page.getByRole("button", { name: `Account menu for ${renamed}` }).click();
-    await page.getByRole("menuitem", { name: "Delete account" }).click();
-    dialog = page.getByRole("dialog", { name: "Delete account" });
-    await expect(dialog).toBeVisible();
-    await dialog.getByLabel("Your password").fill("e2e-changed-pass-1");
-    await dialog.getByRole("button", { name: "Delete account" }).click();
+    await page.getByRole("menuitem", { name: "Manage account" }).click();
+    const manageDialog = page.getByRole("dialog", { name: "Manage account" });
+    await expect(manageDialog).toBeVisible();
+    await manageDialog.getByLabel("Your password").fill("e2e-changed-pass-1");
+    await manageDialog.getByRole("button", { name: "Delete account" }).click();
     await expect(page.getByRole("tab", { name: "Sign in" })).toBeVisible({ timeout: 10_000 });
   });
 
@@ -197,6 +211,46 @@ test.describe("accounts", () => {
 });
 
 test.describe("workspace tree", () => {
+  test("opens on the welcome screen and resumes from Recently edited", async ({ page }) => {
+    const username = uniqueName("e2e_welcome_");
+    const title = uniqueName("Welcome resume ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+
+    // Reopening Margin without a document in the URL lands on the welcome
+    // screen instead of jumping back into the last document.
+    await page.goto("/");
+    await expect(page.locator(".empty-title")).toHaveText(`Welcome back, ${username}`, {
+      timeout: 15_000,
+    });
+    await expect(page.locator(".editor-host")).toHaveCount(0);
+
+    // The Recently edited list is the quick way back in. The workspace is
+    // shared across tests, so the row is located by this run's unique title.
+    const recentRow = page.locator(".recent-row").filter({ hasText: title });
+    await expect(recentRow).toHaveCount(1);
+    await recentRow.first().click();
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+
+    // The brand is the way home from anywhere: it closes the document and
+    // clears it from the address bar.
+    await page.locator(".sidebar").getByRole("button", { name: "Margin", exact: true }).click();
+    await expect(page.locator(".empty-title")).toHaveText(`Welcome back, ${username}`);
+    await expect(page.locator(".editor-host")).toHaveCount(0);
+    expect(new URL(page.url()).hash).toBe("");
+
+    // Going back reopens the document the brand left behind, and Forward
+    // returns to the welcome screen instead of leaving the editor open under
+    // a bare address.
+    await page.goBack();
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+    await page.goForward();
+    await expect(page.locator(".empty-title")).toHaveText(`Welcome back, ${username}`);
+    expect(new URL(page.url()).hash).toBe("");
+  });
+
   test("creates a blank document with empty content", async ({ page }) => {
     const username = uniqueName("e2e_blank_");
     await register(page, username);
@@ -290,6 +344,157 @@ test.describe("workspace tree", () => {
         { timeout: 10_000 },
       )
       .toBe(null);
+  });
+
+  test("moves folders by dragging them into folders and back out to the root", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_folderrag_");
+    const alpha = uniqueName("Alpha folder ");
+    const beta = uniqueName("Beta folder ");
+    const gamma = uniqueName("Gamma folder ");
+
+    await register(page, username);
+    await createFolder(page, alpha);
+    await createFolder(page, beta);
+    await createFolder(page, gamma);
+
+    const folderRow = (name) =>
+      page.locator(".tree-row.tree-folder").filter({ hasText: name }).first();
+    const parentOf = (name) =>
+      page.evaluate(async (title) => {
+        const tree = await fetch("/api/tree").then((response) => response.json());
+        return tree.folders.find((item) => item.name === title)?.parentId ?? null;
+      }, name);
+
+    const alphaId = await folderRow(alpha).getAttribute("data-create-folder-id");
+    const betaId = await folderRow(beta).getAttribute("data-create-folder-id");
+
+    await folderRow(gamma).dragTo(folderRow(alpha));
+    await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
+
+    // A folder that has contents moves as a whole subtree.
+    await folderRow(alpha).dragTo(folderRow(beta));
+    await expect.poll(() => parentOf(alpha), { timeout: 10_000 }).toBe(betaId);
+    await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
+
+    // Moving a folder opens its new parent, so the dragged folder is already
+    // visible inside it and can be dragged straight back out.
+    await expect(folderRow(alpha)).toBeVisible();
+    const nav = page.locator(".sidebar-nav");
+    const navBox = await nav.boundingBox();
+    await folderRow(alpha).dragTo(nav, {
+      targetPosition: { x: Math.round(navBox.width / 2), y: navBox.height - 20 },
+    });
+    await expect.poll(() => parentOf(alpha), { timeout: 10_000 }).toBe(null);
+    await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
+  });
+
+  test("pins documents and folders into a collapsible Pinned section", async ({ page }) => {
+    const username = uniqueName("e2e_pin_");
+    const title = uniqueName("Pinned doc ");
+    const folderName = uniqueName("Pinned folder ");
+    const nestedFolder = uniqueName("Nested folder ");
+    const nestedDoc = uniqueName("Nested doc ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await createFolder(page, folderName);
+
+    await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
+
+    const row = (name) => page.locator(".sidebar .tree-row").filter({ hasText: name }).first();
+
+    const openMenu = async (name) => {
+      // The row sits below the fold in a busy workspace; bringing it into view
+      // first keeps the More button clear of the sticky sidebar header.
+      await row(name).scrollIntoViewIfNeeded();
+      await row(name).getByRole("button", { name: `More actions for ${name}` }).click();
+      const menu = page.locator(".sidebar-menu");
+      await expect(menu).toBeVisible();
+      return menu;
+    };
+
+    // Something to pin along with the folder, so the section has to show more
+    // than the folder row itself.
+    const createInside = async (kind, name) => {
+      const menu = await openMenu(folderName);
+      await menu
+        .getByRole("menuitem", {
+          name: kind === "folder" ? "New folder here" : "New document here",
+        })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: kind === "folder" ? "New folder" : "New document",
+      });
+      await expect(dialog).toBeVisible();
+      await dialog.getByLabel(kind === "folder" ? "Name" : "Title").fill(name);
+      await dialog
+        .getByRole("button", { name: kind === "folder" ? "Create folder" : "Create document" })
+        .click();
+      await dialog.waitFor({ state: "hidden", timeout: 10_000 });
+      await page.waitForTimeout(300);
+    };
+
+    await createInside("folder", nestedFolder);
+    await createInside("document", nestedDoc);
+
+    // The icon is part of the contract: pinning has to change it, not just the label.
+    const iconMarkup = (item) => item.locator(".menu-icon svg").evaluate((svg) => svg.innerHTML);
+
+    let menu = await openMenu(folderName);
+    await menu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+    await page.waitForTimeout(400);
+
+    menu = await openMenu(title);
+    const pinItem = menu.getByRole("menuitem", { name: "Pin", exact: true });
+    await expect(pinItem).toBeVisible();
+    const pinIcon = await iconMarkup(pinItem);
+    await pinItem.click();
+
+    const pinned = page.locator(".sidebar-pinned");
+    await expect(pinned).toBeVisible();
+    await expect(pinned.locator(".sidebar-section-title")).toHaveText("Pinned");
+    // Folders are listed before documents.
+    await expect(pinned.locator(".tree-label")).toContainText([folderName, title]);
+
+    // A pinned folder carries its contents with it, and the row toggles them.
+    const pinnedLabels = pinned.locator(".tree-label");
+    const pinnedFolder = pinned.locator(".tree-row.tree-folder").first();
+    await expect(pinnedFolder).toBeVisible();
+    if (
+      (await pinnedFolder.locator(".tree-row-main").getAttribute("aria-expanded")) !== "true"
+    ) {
+      await pinnedFolder.locator(".tree-row-main").click();
+    }
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
+    await pinnedFolder.locator(".tree-row-main").click();
+    await expect(pinnedLabels).toHaveText([folderName, title]);
+    await pinnedFolder.locator(".tree-row-main").click();
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
+
+    // The pinned document's own menu now offers Unpin with a different icon.
+    menu = await openMenu(title);
+    const unpinItem = menu.getByRole("menuitem", { name: "Unpin", exact: true });
+    await expect(unpinItem).toBeVisible();
+    expect(await iconMarkup(unpinItem)).not.toBe(pinIcon);
+    await page.keyboard.press("Escape");
+
+    // The heading collapses the list and brings it back.
+    const heading = pinned.getByRole("button", { name: "Pinned", exact: true });
+    await expect(heading).toHaveAttribute("aria-expanded", "true");
+    await heading.click();
+    await expect(heading).toHaveAttribute("aria-expanded", "false");
+    await expect(pinned.locator(".tree-label")).toHaveCount(0);
+    await heading.click();
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
+
+    // Unpinning both empties the section away.
+    menu = await openMenu(title);
+    await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+    await page.waitForTimeout(400);
+    menu = await openMenu(folderName);
+    await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+    await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
   });
 
   test("imports Markdown files dropped on the sidebar", async ({ page }) => {
@@ -620,6 +825,57 @@ test.describe("collaboration", () => {
     }
   });
 
+  test("shows profile pictures in the presence stack, not only initials", async ({ browser }) => {
+    test.setTimeout(120_000);
+    const aliceName = uniqueName("e2e_pic_a_");
+    const bobName = uniqueName("e2e_pic_b_");
+    const docTitle = uniqueName("Picture doc ");
+
+    const aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+
+    try {
+      await register(alice, aliceName);
+
+      await alice.getByRole("button", { name: `Account menu for ${aliceName}` }).click();
+      const menu = alice.locator(".sidebar-menu");
+      await menu.getByRole("menuitem", { name: "Manage account" }).click();
+      const manage = alice.getByRole("dialog", { name: "Manage account" });
+      await manage.locator('input[type="file"]').setInputFiles({
+        name: "face.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(TINY_PNG_BASE64, "base64"),
+      });
+      await expect(alice.locator(".sidebar-account .avatar.has-picture img")).toBeVisible();
+      await manage.getByRole("button", { name: "Close" }).click();
+      await expect(manage).toBeHidden();
+
+      await createDocument(alice, docTitle);
+      await register(bob, bobName);
+      await bob.locator(".sidebar").getByText(docTitle, { exact: true }).click();
+
+      await expect(alice.locator(".presence-text")).toHaveText("2 editing", { timeout: 15_000 });
+      await expect(bob.locator(".presence-text")).toHaveText("2 editing", { timeout: 15_000 });
+
+      // The presence entry carries the picture flag, so an account with one is
+      // an image for everyone who has the document open — including itself.
+      const avatarFor = (page, name) => page.locator(`.presence .avatar[title^="${name}"]`);
+      await expect(avatarFor(alice, aliceName)).toHaveClass(/has-picture/);
+      await expect(avatarFor(alice, aliceName).locator("img")).toBeVisible();
+      await expect(avatarFor(bob, aliceName).locator("img")).toBeVisible();
+
+      // An account without one keeps the generated initials.
+      await expect(avatarFor(bob, bobName)).not.toHaveClass(/has-picture/);
+      await expect(avatarFor(bob, bobName).locator("img")).toHaveCount(0);
+      await expect(avatarFor(alice, bobName)).not.toHaveClass(/has-picture/);
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
+  });
+
   test("deleting a document closes it live for other open editors", async ({ browser }) => {
     test.setTimeout(120_000);
     const aliceName = uniqueName("e2e_delete_alice_");
@@ -786,6 +1042,47 @@ test.describe("offline editing", () => {
             return response.json();
           }, typedOffline);
           return results.results?.some((result) => result.snippet.includes(typedOffline)) ?? false;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+  });
+
+  // The browser's `online` event is the fast path back to the server, but it can be
+  // missed — after sleep/wake or an interface change the page can stay disconnected
+  // with no follow-up signal at all. A synthetic `offline` event reproduces that
+  // disconnect without ever dispatching `online`: the exact state that used to
+  // strand the tab on "Offline" until a manual reload.
+  test("reconnects when the connection drops and the browser never signals coming back online", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const username = uniqueName("e2e_recover_");
+    const title = uniqueName("Recovery ");
+    const typedAfter = uniqueName("afterrecover");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await typeEditorLines(page, ["online first"]);
+    await expect(page.locator(".conn-status")).toHaveCount(0);
+
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await expect(page.locator(".conn-status")).toContainText("Offline", { timeout: 30_000 });
+
+    // No `online` event is dispatched; the app's own recovery has to bring the
+    // connection back while navigator.onLine is still true.
+    await expect(page.locator(".conn-status")).toHaveCount(0, { timeout: 30_000 });
+
+    // Edits reach the server again once the connection is back.
+    await typeEditorLines(page, [typedAfter]);
+    await expect
+      .poll(
+        async () => {
+          const results = await page.evaluate(async (searchTerm) => {
+            const response = await fetch(`/api/search?q=${encodeURIComponent(searchTerm)}`);
+            return response.json();
+          }, typedAfter);
+          return results.results?.some((result) => result.snippet.includes(typedAfter)) ?? false;
         },
         { timeout: 30_000 },
       )

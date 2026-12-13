@@ -1,33 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DocumentTree, {
+  PinnedList,
   buildSidebarTree,
   documentDisplayTitle,
   folderDisplayName,
   getAncestorFolderIds,
+  getSubtreeIds,
 } from "./DocumentTree.jsx";
 import AccessDialog from "./AccessDialog.jsx";
-import AccountDialog from "./AccountDialog.jsx";
+import ManageAccountDialog from "./ManageAccountDialog.jsx";
 import SidebarDialogs from "./SidebarDialogs.jsx";
 import SidebarMenu from "./SidebarMenu.jsx";
+import UserAvatar from "./UserAvatar.jsx";
 import {
   AlertCircle,
+  ChevronDown,
+  ChevronRight,
   FilePlus,
   FileText,
   FolderPlus,
   Loader,
-  Lock,
   LogOut,
   LogoMark,
   Moon,
   Move,
   PanelLeft,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
   Shield,
   Sun,
   Trash,
+  User,
   Users,
   X,
 } from "./Icons.jsx";
@@ -36,6 +43,7 @@ import { useSearch } from "../hooks/useSearch.js";
 import "./sidebar.css";
 
 const EXPANDED_STORAGE_KEY = "margin-sidebar-expanded";
+const PINNED_COLLAPSED_STORAGE_KEY = "margin-sidebar-pinned-collapsed";
 const MOBILE_QUERY = "(max-width: 900px)";
 
 function formatMemberSince(timestamp) {
@@ -110,6 +118,15 @@ function loadExpandedFolders() {
   }
 }
 
+function loadPinnedCollapsed() {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(PINNED_COLLAPSED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 function focusSoon(element) {
   if (!element) return;
   const focus = () => {
@@ -134,6 +151,9 @@ export default function Sidebar({
   tree,
   activeDocumentId,
   onOpenDocument,
+  onGoHome,
+  onPinDocument,
+  onUnpinDocument,
   onCreateDocument,
   onImportFiles,
   onCreateFolder,
@@ -143,6 +163,8 @@ export default function Sidebar({
   onRenameFolder,
   onDeleteFolder,
   onMoveFolder,
+  onPinFolder,
+  onUnpinFolder,
   onRefreshTree,
   onSignOut,
   onUpdateUser,
@@ -153,6 +175,7 @@ export default function Sidebar({
   onClose,
 }) {
   const [expandedFolders, setExpandedFolders] = useState(loadExpandedFolders);
+  const [pinnedCollapsed, setPinnedCollapsed] = useState(loadPinnedCollapsed);
   const [dialog, setDialog] = useState(null);
   const [accountDialog, setAccountDialog] = useState(null);
   const [rowMenu, setRowMenu] = useState(null);
@@ -161,6 +184,7 @@ export default function Sidebar({
   const [documentAccess, setDocumentAccess] = useState(null);
   const [accountMenuAnchor, setAccountMenuAnchor] = useState(null);
   const [draggingDocumentId, setDraggingDocumentId] = useState(null);
+  const [draggingFolderId, setDraggingFolderId] = useState(null);
   const [dropFolderId, setDropFolderId] = useState(null);
   const [fileDragActive, setFileDragActive] = useState(false);
   const [fileDropFolderId, setFileDropFolderId] = useState(null);
@@ -177,9 +201,25 @@ export default function Sidebar({
   const drawerReturnFocusRef = useRef(null);
 
   const treeData = useMemo(
-    () => buildSidebarTree(tree?.folders ?? [], tree?.documents ?? []),
-    [tree?.folders, tree?.documents],
+    () =>
+      buildSidebarTree(
+        tree?.folders ?? [],
+        tree?.documents ?? [],
+        tree?.pinnedIds,
+        tree?.pinnedFolderIds,
+      ),
+    [tree?.folders, tree?.documents, tree?.pinnedIds, tree?.pinnedFolderIds],
   );
+
+  const pinnedIds = useMemo(() => new Set((tree?.pinnedIds ?? []).map(String)), [tree?.pinnedIds]);
+  const pinnedFolderIds = useMemo(
+    () => new Set((tree?.pinnedFolderIds ?? []).map(String)),
+    [tree?.pinnedFolderIds],
+  );
+
+  // Folders first, then documents, each in the order it was pinned — the same
+  // order the tree itself uses for root folders and root documents.
+  const pinnedCount = treeData.pinnedFolders.length + treeData.pinnedDocuments.length;
 
   const username = user?.username ?? "Signed in";
   const initial = String(user?.username ?? "?").trim().charAt(0).toUpperCase() || "?";
@@ -224,6 +264,14 @@ export default function Sidebar({
       // Storage can be unavailable in private mode; expansion still works for this session.
     }
   }, [expandedFolders]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PINNED_COLLAPSED_STORAGE_KEY, String(pinnedCollapsed));
+    } catch {
+      // Storage can be unavailable in private mode; the toggle still works for this session.
+    }
+  }, [pinnedCollapsed]);
 
   // Reveal the active document by opening its folder and every ancestor.
   useEffect(() => {
@@ -431,12 +479,12 @@ export default function Sidebar({
     focusSoon(target);
   }, []);
 
-  const openAccountDialog = useCallback((type) => {
+  const openAccountDialog = useCallback(() => {
     dialogTriggerRef.current = accountButtonRef.current;
     setRowMenu(null);
     setContextMenu(null);
     setAccountMenuAnchor(null);
-    setAccountDialog(type);
+    setAccountDialog("manage");
   }, []);
 
   const closeAccountDialog = useCallback(() => {
@@ -501,30 +549,65 @@ export default function Sidebar({
     return null;
   }, []);
 
+  // A folder dropped inside itself or one of its own subfolders would take the
+  // subtree with it, so those rows are never offered as a target.
+  const draggingFolderSubtree = useMemo(
+    () => (draggingFolderId ? getSubtreeIds(tree?.folders ?? [], draggingFolderId) : null),
+    [draggingFolderId, tree?.folders],
+  );
+
+  const isBlockedFolderDrop = useCallback(
+    (folderId) =>
+      Boolean(draggingFolderSubtree) &&
+      folderId != null &&
+      draggingFolderSubtree.has(String(folderId)),
+    [draggingFolderSubtree],
+  );
+
   const handleDocumentDragStart = useCallback((event, document) => {
     const id = String(document.id);
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("application/x-margin-document", id);
     event.dataTransfer.setData("text/plain", documentDisplayTitle(document));
     setDraggingDocumentId(id);
+    setDraggingFolderId(null);
     setDropFolderId(null);
     setRowMenu(null);
     setContextMenu(null);
   }, []);
 
-  const clearDocumentDrag = useCallback(() => {
+  const handleFolderDragStart = useCallback((event, folder) => {
+    const id = String(folder.id);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-margin-folder", id);
+    event.dataTransfer.setData("text/plain", folderDisplayName(folder));
+    setDraggingFolderId(id);
     setDraggingDocumentId(null);
+    setDropFolderId(null);
+    setRowMenu(null);
+    setContextMenu(null);
+  }, []);
+
+  const clearDrag = useCallback(() => {
+    setDraggingDocumentId(null);
+    setDraggingFolderId(null);
     setDropFolderId(null);
   }, []);
 
   const handleTreeDragOver = useCallback(
     (event) => {
-      if (!draggingDocumentId) return;
+      if (!draggingDocumentId && !draggingFolderId) return;
+      const targetFolderId = dropTargetFolderId(event);
+      // Declining to prevent the default is what tells the browser the drop is refused.
+      if (isBlockedFolderDrop(targetFolderId)) {
+        setDropFolderId(null);
+        return;
+      }
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
-      setDropFolderId(dropTargetFolderId(event) ?? "root");
+      setDropFolderId(targetFolderId ?? "root");
     },
-    [draggingDocumentId, dropTargetFolderId],
+    [draggingDocumentId, draggingFolderId, dropTargetFolderId, isBlockedFolderDrop],
   );
 
   const handleTreeDragLeave = useCallback((event) => {
@@ -534,22 +617,40 @@ export default function Sidebar({
 
   const handleTreeDrop = useCallback(
     (event) => {
-      if (!draggingDocumentId) return;
-      event.preventDefault();
+      if (!draggingDocumentId && !draggingFolderId) return;
       const targetFolderId = dropTargetFolderId(event);
+      if (isBlockedFolderDrop(targetFolderId)) {
+        clearDrag();
+        return;
+      }
+      event.preventDefault();
+
+      if (draggingFolderId) {
+        const folder = (tree?.folders ?? []).find(
+          (item) => String(item.id) === String(draggingFolderId),
+        );
+        clearDrag();
+        if (!folder || (folder.parentId ?? null) === targetFolderId) return;
+        void handleMoveFolder(folder.id, targetFolderId).catch(() => {});
+        return;
+      }
+
       const document = (tree?.documents ?? []).find(
         (item) => String(item.id) === String(draggingDocumentId),
       );
-      clearDocumentDrag();
-      if (!document) return;
-      if ((document.folderId ?? null) === targetFolderId) return;
+      clearDrag();
+      if (!document || (document.folderId ?? null) === targetFolderId) return;
       void handleMoveDocument(document.id, targetFolderId).catch(() => {});
     },
     [
       draggingDocumentId,
+      draggingFolderId,
       dropTargetFolderId,
+      isBlockedFolderDrop,
+      clearDrag,
+      tree?.folders,
       tree?.documents,
-      clearDocumentDrag,
+      handleMoveFolder,
       handleMoveDocument,
     ],
   );
@@ -709,6 +810,7 @@ export default function Sidebar({
       const canManage = item.canManage !== false;
       const owned =
         user?.id != null && String(item.createdBy) === String(user.id);
+      const pinned = pinnedIds.has(String(item.id));
       const items = [];
 
       if (canManage) {
@@ -753,6 +855,21 @@ export default function Sidebar({
         });
       }
 
+      // Pinning is this account's own bookmark, so it is offered to anyone who
+      // can open the document rather than only to its owner.
+      items.push({
+        key: pinned ? "document-unpin" : "document-pin",
+        label: pinned ? "Unpin" : "Pin",
+        icon: pinned ? PinOff : Pin,
+        onSelect: () => {
+          if (pinned) {
+            void onUnpinDocument(item.id).catch(() => {});
+          } else {
+            void onPinDocument(item.id).catch(() => {});
+          }
+        },
+      });
+
       if (canManage) {
         items.push(
           { key: "delete-separator", separator: true },
@@ -772,13 +889,14 @@ export default function Sidebar({
 
       return items;
     },
-    [openDialog, user?.id],
+    [openDialog, user?.id, pinnedIds, onPinDocument, onUnpinDocument],
   );
 
   const buildFolderMenuItems = useCallback(
     (item, trigger) => {
       const name = folderDisplayName(item);
       const canManage = item.canManage !== false;
+      const pinned = pinnedFolderIds.has(String(item.id));
       const items = [
         {
           key: "new-document",
@@ -848,6 +966,26 @@ export default function Sidebar({
                 trigger,
               ),
           },
+        );
+      }
+
+      // Pinning is this account's own bookmark, so it is offered to anyone who
+      // can open the folder rather than only to its owner.
+      items.push({
+        key: pinned ? "folder-unpin" : "folder-pin",
+        label: pinned ? "Unpin" : "Pin",
+        icon: pinned ? PinOff : Pin,
+        onSelect: () => {
+          if (pinned) {
+            void onUnpinFolder(item.id).catch(() => {});
+          } else {
+            void onPinFolder(item.id).catch(() => {});
+          }
+        },
+      });
+
+      if (canManage) {
+        items.push(
           { key: "delete-separator", separator: true },
           {
             key: "delete",
@@ -865,7 +1003,7 @@ export default function Sidebar({
 
       return items;
     },
-    [openDialog],
+    [openDialog, pinnedFolderIds, onPinFolder, onUnpinFolder],
   );
 
   const contextMenuItems = useMemo(() => {
@@ -936,30 +1074,11 @@ export default function Sidebar({
     const ThemeIcon = isDark ? Moon : Sun;
     return [
       {
-        key: "change-username",
-        label: "Change username",
-        icon: Pencil,
-        onSelect: () => openAccountDialog("username"),
+        key: "manage-account",
+        label: "Manage account",
+        icon: User,
+        onSelect: () => openAccountDialog(),
       },
-      {
-        key: "change-password",
-        label: "Change password",
-        icon: Lock,
-        onSelect: () => openAccountDialog("password"),
-      },
-      // The workspace owner is the first account; it may not delete itself.
-      ...(isOwner
-        ? []
-        : [
-            { key: "account-separator", separator: true },
-            {
-              key: "delete-account",
-              label: "Delete account",
-              icon: Trash,
-              danger: true,
-              onSelect: () => openAccountDialog("delete"),
-            },
-          ]),
       { key: "workspace-separator", separator: true },
       ...(user?.isAdmin
         ? [
@@ -1000,7 +1119,6 @@ export default function Sidebar({
     onSignOut,
     onOpenAdmin,
     user?.isAdmin,
-    isOwner,
     openAccountDialog,
     accountMenuAnchor,
   ]);
@@ -1010,13 +1128,7 @@ export default function Sidebar({
     const memberSince = formatMemberSince(user.createdAt);
     return (
       <div className="sidebar-menu-account">
-        <span
-          className="avatar sm"
-          style={user.color ? { backgroundColor: user.color } : undefined}
-          aria-hidden="true"
-        >
-          {initial}
-        </span>
+        <UserAvatar user={user} size="sm" initials={initial} />
         <span className="sidebar-menu-account-text">
           <span className="sidebar-menu-account-name truncate">{username}</span>
           <span className="sidebar-menu-account-meta">
@@ -1073,12 +1185,15 @@ export default function Sidebar({
           </div>
         ) : null}
         <header className="sidebar-header">
-          <div className="sidebar-brand">
+          <button
+            type="button"
+            className="sidebar-brand"
+            onClick={onGoHome}
+            title="Go to the welcome screen"
+          >
             <LogoMark size={30} />
-            <div className="sidebar-brand-text">
-              <span className="sidebar-wordmark">Margin</span>
-            </div>
-          </div>
+            <span className="sidebar-wordmark">Margin</span>
+          </button>
           <button
             type="button"
             className="icon-btn sidebar-close-desktop"
@@ -1149,6 +1264,44 @@ export default function Sidebar({
         </form>
 
         <div className="sidebar-main">
+          {pinnedCount > 0 && !isSearching ? (
+            <div className="sidebar-pinned">
+              <div className="sidebar-section-head">
+                <h2 className="sidebar-section-title">
+                  <button
+                    type="button"
+                    className="sidebar-section-toggle"
+                    onClick={() => setPinnedCollapsed((current) => !current)}
+                    aria-expanded={!pinnedCollapsed}
+                    aria-controls="sidebar-pinned-list"
+                    title={pinnedCollapsed ? "Show pinned items" : "Hide pinned items"}
+                  >
+                    <span className="tree-chevron" aria-hidden="true">
+                      {pinnedCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                    </span>
+                    Pinned
+                  </button>
+                </h2>
+              </div>
+              {pinnedCollapsed ? null : (
+                <PinnedList
+                  treeData={treeData}
+                  pinnedFolders={treeData.pinnedFolders}
+                  pinnedDocuments={treeData.pinnedDocuments}
+                  expandedFolders={expandedFolders}
+                  activeDocumentId={activeDocumentId}
+                  currentUserId={user?.id}
+                  menuOpenKey={rowMenu?.key ?? null}
+                  draggingDocumentId={draggingDocumentId}
+                  draggingFolderId={draggingFolderId}
+                  onToggleFolder={toggleFolder}
+                  onOpenDocument={onOpenDocument}
+                  onOpenRowMenu={handleOpenRowMenu}
+                />
+              )}
+            </div>
+          ) : null}
+
           <div className="sidebar-section-head">
             <h2 id="sidebar-documents-heading" className="sidebar-section-title">
               {isSearching ? "Search results" : "Documents"}
@@ -1213,7 +1366,7 @@ export default function Sidebar({
 
           <nav
             className={`sidebar-nav${
-              (draggingDocumentId && dropFolderId === "root") ||
+              ((draggingDocumentId || draggingFolderId) && dropFolderId === "root") ||
               (fileDragActive && fileDropFolderId == null)
                 ? " is-root-drop-target"
                 : ""
@@ -1282,13 +1435,18 @@ export default function Sidebar({
                 currentUserId={user?.id}
                 expandedFolders={expandedFolders}
                 menuOpenKey={rowMenu?.key ?? null}
-                dropFolderId={draggingDocumentId ? dropFolderId : fileDropFolderId}
+                dropFolderId={
+                  draggingDocumentId || draggingFolderId ? dropFolderId : fileDropFolderId
+                }
                 draggingDocumentId={draggingDocumentId}
+                draggingFolderId={draggingFolderId}
                 onToggleFolder={toggleFolder}
                 onOpenDocument={onOpenDocument}
                 onOpenRowMenu={handleOpenRowMenu}
                 onDocumentDragStart={handleDocumentDragStart}
-                onDocumentDragEnd={clearDocumentDrag}
+                onDocumentDragEnd={clearDrag}
+                onFolderDragStart={handleFolderDragStart}
+                onFolderDragEnd={clearDrag}
                 onRequestCreateDocument={(event) =>
                   openDialog(
                     { type: "create-document", folderId: null, folderName: null },
@@ -1311,13 +1469,7 @@ export default function Sidebar({
               aria-expanded={Boolean(accountMenuAnchor)}
               aria-label={`Account menu for ${username}`}
             >
-              <span
-                className="avatar"
-                style={user?.color ? { background: user.color } : undefined}
-                aria-hidden="true"
-              >
-                {initial}
-              </span>
+              <UserAvatar user={user} initials={initial} />
               <span className="sidebar-account-text">
                 <span className="sidebar-username truncate">{username}</span>
                 <span className="sidebar-account-meta">
@@ -1385,10 +1537,10 @@ export default function Sidebar({
       ) : null}
 
       {accountDialog ? (
-        <AccountDialog
+        <ManageAccountDialog
           key={accountDialog}
-          type={accountDialog}
           user={user}
+          isOwner={isOwner}
           onClose={closeAccountDialog}
           onUpdatedUser={onUpdateUser}
           onAccountDeleted={onAccountDeleted}

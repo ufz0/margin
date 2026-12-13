@@ -102,10 +102,12 @@ function createFolderIndex(folders) {
 function createDocumentIndex(documents, foldersById) {
   const rootDocuments = [];
   const documentsByFolder = new Map();
+  const documentsById = new Map();
   for (const id of foldersById.keys()) documentsByFolder.set(id, []);
 
   for (const document of Array.isArray(documents) ? documents : []) {
     if (!document) continue;
+    if (document.id != null) documentsById.set(String(document.id), document);
     const rawFolderId = document.folderId == null ? null : String(document.folderId);
     const folderId = rawFolderId && foldersById.has(rawFolderId) ? rawFolderId : null;
     if (folderId) documentsByFolder.get(folderId).push(document);
@@ -115,7 +117,7 @@ function createDocumentIndex(documents, foldersById) {
   rootDocuments.sort(compareDocuments);
   for (const list of documentsByFolder.values()) list.sort(compareDocuments);
 
-  return { rootDocuments, documentsByFolder };
+  return { rootDocuments, documentsByFolder, documentsById };
 }
 
 function flattenFolderOptions(index) {
@@ -146,13 +148,22 @@ function flattenFolderOptions(index) {
   return options;
 }
 
-export function buildSidebarTree(folders, documents) {
+export function buildSidebarTree(folders, documents, pinnedIds, pinnedFolderIds) {
   const folderIndex = createFolderIndex(folders);
   const documentIndex = createDocumentIndex(documents, folderIndex.foldersById);
+
+  const resolve = (ids, byId) =>
+    (Array.isArray(ids) ? ids : [])
+      .map((id) => byId.get(String(id)))
+      .filter(Boolean);
 
   return {
     ...folderIndex,
     ...documentIndex,
+    // Pins keep the order they were set in; ids the tree no longer contains
+    // simply drop out.
+    pinnedDocuments: resolve(pinnedIds, documentIndex.documentsById),
+    pinnedFolders: resolve(pinnedFolderIds, folderIndex.foldersById),
     folderOptions: flattenFolderOptions(folderIndex),
     folderCount: folderIndex.foldersById.size,
     documentCount: (Array.isArray(documents) ? documents : []).filter(Boolean).length,
@@ -209,16 +220,22 @@ function FolderNode({
   menuOpenKey,
   dropFolderId,
   draggingDocumentId,
+  draggingFolderId,
   onToggleFolder,
   onOpenDocument,
   onOpenRowMenu,
   onDocumentDragStart,
   onDocumentDragEnd,
+  onFolderDragStart,
+  onFolderDragEnd,
 }) {
   const id = String(folder.id);
   const name = folderDisplayName(folder);
   const expanded = expandedFolders.has(id);
   const dropTarget = dropFolderId === id;
+  const dragging = draggingFolderId === id;
+  // The same gate as the row menu's "Move to…": owner or administrator.
+  const canDrag = folder.canManage !== false;
   const owned =
     currentUserId != null && String(folder.createdBy) === String(currentUserId);
   const childFolders = treeData.childrenByFolder.get(id) ?? [];
@@ -233,9 +250,14 @@ function FolderNode({
       <div
         className={`tree-row tree-folder${menuOpenKey === menuKey ? " is-menu-open" : ""}${
           owned ? " is-owned" : ""
-        }${dropTarget ? " is-drop-target" : ""}`}
+        }${dropTarget ? " is-drop-target" : ""}${dragging ? " is-dragging" : ""}`}
         style={{ "--tree-indent": `${indent}px` }}
         data-create-folder-id={id}
+        draggable={canDrag}
+        onDragStart={(event) => {
+          if (canDrag) onFolderDragStart(event, folder);
+        }}
+        onDragEnd={onFolderDragEnd}
       >
         <button
           type="button"
@@ -294,11 +316,14 @@ function FolderNode({
               menuOpenKey={menuOpenKey}
               dropFolderId={dropFolderId}
               draggingDocumentId={draggingDocumentId}
+              draggingFolderId={draggingFolderId}
               onToggleFolder={onToggleFolder}
               onOpenDocument={onOpenDocument}
               onOpenRowMenu={onOpenRowMenu}
               onDocumentDragStart={onDocumentDragStart}
               onDocumentDragEnd={onDocumentDragEnd}
+              onFolderDragStart={onFolderDragStart}
+              onFolderDragEnd={onFolderDragEnd}
             />
           ))}
           {childDocuments.map((document) => (
@@ -407,6 +432,237 @@ function DocumentRow({
   );
 }
 
+/**
+ * One row in the sidebar's Pinned section. A pinned folder toggles in the tree
+ * rather than opening, and neither kind is dragged from here — the row in the
+ * tree is still the drag source.
+ */
+function PinnedRow({
+  item,
+  kind,
+  depth,
+  currentUserId,
+  menuOpenKey,
+  expanded,
+  active,
+  hasContents,
+  controlledById,
+  dragging,
+  onActivate,
+  onOpenRowMenu,
+}) {
+  const id = String(item.id);
+  const isFolder = kind === "folder";
+  const label = isFolder ? folderDisplayName(item) : documentDisplayTitle(item);
+  const owned = currentUserId != null && String(item.createdBy) === String(currentUserId);
+  const menuKey = `${isFolder ? "folder" : "document"}:${id}`;
+  const restricted = item.visibility === "restricted";
+  const restrictedLabel = isFolder ? "Restricted folder" : "Restricted document";
+  const ownedLabel = isFolder ? "You own this folder" : "You own this document";
+  const indent = Math.min(depth, 6) * 14;
+
+  return (
+    <li className="tree-item">
+      <div
+        className={`tree-row ${isFolder ? "tree-folder" : "tree-doc"}${
+          active ? " is-active" : ""
+        }${menuOpenKey === menuKey ? " is-menu-open" : ""}${owned ? " is-owned" : ""}${
+          dragging ? " is-dragging" : ""
+        }`}
+        style={{ "--tree-indent": `${indent}px` }}
+      >
+        <button
+          type="button"
+          className="tree-row-main"
+          onClick={onActivate}
+          aria-current={active ? "page" : undefined}
+          aria-expanded={isFolder ? expanded : undefined}
+          aria-controls={isFolder && hasContents ? controlledById : undefined}
+          title={label}
+        >
+          {isFolder ? (
+            <span className="tree-chevron" aria-hidden="true">
+              {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            </span>
+          ) : (
+            <span className="tree-chevron-spacer" aria-hidden="true" />
+          )}
+          <span className="tree-icon" aria-hidden="true">
+            {isFolder ? (
+              expanded ? (
+                <FolderOpen size={16} />
+              ) : (
+                <Folder size={16} />
+              )
+            ) : (
+              <FileText size={16} />
+            )}
+          </span>
+          <span className="tree-label">{label}</span>
+          {owned ? (
+            <span className="tree-owner-badge" title={ownedLabel} aria-hidden="true">
+              You
+            </span>
+          ) : null}
+          {restricted ? (
+            <span className="tree-lock" title={restrictedLabel} aria-label={restrictedLabel}>
+              <Lock size={12} />
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          className="tree-row-more icon-btn sm"
+          onClick={(event) =>
+            onOpenRowMenu(event, { kind: isFolder ? "folder" : "document", item })
+          }
+          aria-label={`More actions for ${label}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpenKey === menuKey}
+          title="More actions"
+        >
+          <MoreHorizontal size={16} />
+        </button>
+      </div>
+    </li>
+  );
+}
+
+/**
+ * A pinned folder and everything under it. The subtree shares the tree's
+ * expansion state, so opening a folder here opens it there too.
+ */
+function PinnedFolderNode({
+  folder,
+  depth,
+  treeData,
+  expandedFolders,
+  activeDocumentId,
+  currentUserId,
+  menuOpenKey,
+  draggingDocumentId,
+  draggingFolderId,
+  onToggleFolder,
+  onOpenDocument,
+  onOpenRowMenu,
+}) {
+  const id = String(folder.id);
+  const expanded = expandedFolders.has(id);
+  const childFolders = treeData.childrenByFolder.get(id) ?? [];
+  const childDocuments = treeData.documentsByFolder.get(id) ?? [];
+  const hasContents = childFolders.length > 0 || childDocuments.length > 0;
+  // Namespaced away from the tree's own group ids, which use the same folder.
+  const groupId = `sidebar-pinned-children-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+
+  return (
+    <li className="tree-item">
+      <PinnedRow
+        item={folder}
+        kind="folder"
+        depth={depth}
+        currentUserId={currentUserId}
+        menuOpenKey={menuOpenKey}
+        expanded={expanded}
+        hasContents={hasContents}
+        controlledById={groupId}
+        dragging={draggingFolderId === id}
+        onActivate={() => onToggleFolder(folder.id)}
+        onOpenRowMenu={onOpenRowMenu}
+      />
+      {expanded && hasContents ? (
+        <ul className="tree-list" id={groupId}>
+          {childFolders.map((child) => (
+            <PinnedFolderNode
+              key={child.id}
+              folder={child}
+              depth={depth + 1}
+              treeData={treeData}
+              expandedFolders={expandedFolders}
+              activeDocumentId={activeDocumentId}
+              currentUserId={currentUserId}
+              menuOpenKey={menuOpenKey}
+              draggingDocumentId={draggingDocumentId}
+              draggingFolderId={draggingFolderId}
+              onToggleFolder={onToggleFolder}
+              onOpenDocument={onOpenDocument}
+              onOpenRowMenu={onOpenRowMenu}
+            />
+          ))}
+          {childDocuments.map((document) => (
+            <PinnedRow
+              key={document.id}
+              item={document}
+              kind="document"
+              depth={depth + 1}
+              currentUserId={currentUserId}
+              menuOpenKey={menuOpenKey}
+              active={activeDocumentId != null && String(activeDocumentId) === String(document.id)}
+              dragging={draggingDocumentId === String(document.id)}
+              onActivate={() => onOpenDocument(document.id)}
+              onOpenRowMenu={onOpenRowMenu}
+            />
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+/**
+ * The sidebar's Pinned section: pinned folders with their contents, then the
+ * pinned documents that sit outside them.
+ */
+export function PinnedList({
+  treeData,
+  pinnedFolders,
+  pinnedDocuments,
+  expandedFolders,
+  activeDocumentId,
+  currentUserId,
+  menuOpenKey,
+  draggingDocumentId,
+  draggingFolderId,
+  onToggleFolder,
+  onOpenDocument,
+  onOpenRowMenu,
+}) {
+  return (
+    <ul className="tree-list sidebar-pinned-list" id="sidebar-pinned-list">
+      {pinnedFolders.map((folder) => (
+        <PinnedFolderNode
+          key={folder.id}
+          folder={folder}
+          depth={0}
+          treeData={treeData}
+          expandedFolders={expandedFolders}
+          activeDocumentId={activeDocumentId}
+          currentUserId={currentUserId}
+          menuOpenKey={menuOpenKey}
+          draggingDocumentId={draggingDocumentId}
+          draggingFolderId={draggingFolderId}
+          onToggleFolder={onToggleFolder}
+          onOpenDocument={onOpenDocument}
+          onOpenRowMenu={onOpenRowMenu}
+        />
+      ))}
+      {pinnedDocuments.map((document) => (
+        <PinnedRow
+          key={document.id}
+          item={document}
+          kind="document"
+          depth={0}
+          currentUserId={currentUserId}
+          menuOpenKey={menuOpenKey}
+          active={activeDocumentId != null && String(activeDocumentId) === String(document.id)}
+          dragging={draggingDocumentId === String(document.id)}
+          onActivate={() => onOpenDocument(document.id)}
+          onOpenRowMenu={onOpenRowMenu}
+        />
+      ))}
+    </ul>
+  );
+}
+
 export default function DocumentTree({
   treeData,
   activeDocumentId,
@@ -415,11 +671,14 @@ export default function DocumentTree({
   menuOpenKey,
   dropFolderId,
   draggingDocumentId,
+  draggingFolderId,
   onToggleFolder,
   onOpenDocument,
   onOpenRowMenu,
   onDocumentDragStart,
   onDocumentDragEnd,
+  onFolderDragStart,
+  onFolderDragEnd,
   onRequestCreateDocument,
 }) {
   const emptyTree = treeData.folderCount === 0 && treeData.documentCount === 0;
@@ -440,11 +699,14 @@ export default function DocumentTree({
               menuOpenKey={menuOpenKey}
               dropFolderId={dropFolderId}
               draggingDocumentId={draggingDocumentId}
+              draggingFolderId={draggingFolderId}
               onToggleFolder={onToggleFolder}
               onOpenDocument={onOpenDocument}
               onOpenRowMenu={onOpenRowMenu}
               onDocumentDragStart={onDocumentDragStart}
               onDocumentDragEnd={onDocumentDragEnd}
+              onFolderDragStart={onFolderDragStart}
+              onFolderDragEnd={onFolderDragEnd}
             />
           ))}
         </ul>

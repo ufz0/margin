@@ -36,11 +36,38 @@ else
   echo "Starting Margin. Building the backend and frontend images without cache..."
 fi
 
+# Snapshot the image IDs this build will replace. The names come from the
+# compose config itself, so the sweep survives image renames and also catches
+# images left behind when the stack is stopped.
+OLD_IMAGE_IDS=()
+while IFS= read -r image_name; do
+  [[ -z "$image_name" ]] && continue
+  image_id="$(docker image inspect --format '{{.Id}}' "$image_name" 2>/dev/null || true)"
+  [[ -n "$image_id" ]] && OLD_IMAGE_IDS+=("$image_id")
+done < <("${COMPOSE[@]}" config --images 2>/dev/null | sort -u)
+
 # Always rebuild from scratch so no previous layer is reused.
 "${COMPOSE[@]}" build --no-cache
 
 # Recreate the containers so the running stack picks up the fresh images.
 "${COMPOSE[@]}" up -d --force-recreate --remove-orphans
+
+# The rebuild re-tags the service images, stranding the previous ones as
+# <none>. Remove the replaced images so repeated builds do not pile them up;
+# an image that any container still references (running or stopped) stays.
+if [[ ${#OLD_IMAGE_IDS[@]} -gt 0 ]]; then
+  REMOVED=0
+  for image_id in "${OLD_IMAGE_IDS[@]}"; do
+    if [[ -z "$(docker ps -aq --filter "ancestor=$image_id")" ]]; then
+      if docker image rm "$image_id" >/dev/null 2>&1; then
+        REMOVED=$((REMOVED + 1))
+      fi
+    fi
+  done
+  if [[ "$REMOVED" -gt 0 ]]; then
+    echo "Removed $REMOVED image(s) left behind by previous builds."
+  fi
+fi
 
 if command -v curl >/dev/null 2>&1; then
   MAPPING="$("${COMPOSE[@]}" port "$FRONTEND_SERVICE" 80 2>/dev/null | tail -n 1 || true)"
