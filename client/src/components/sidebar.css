@@ -262,7 +262,7 @@
   font-size: 11px;
 }
 
-.tree-row.tree-doc.is-dragging {
+.tree-row.is-dragging {
   opacity: 0.42;
 }
 

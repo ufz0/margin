@@ -346,6 +346,49 @@ test.describe("workspace tree", () => {
       .toBe(null);
   });
 
+  test("moves folders by dragging them into folders and back out to the root", async ({ page }) => {
+    test.setTimeout(90_000);
+    const username = uniqueName("e2e_folderrag_");
+    const alpha = uniqueName("Alpha folder ");
+    const beta = uniqueName("Beta folder ");
+    const gamma = uniqueName("Gamma folder ");
+
+    await register(page, username);
+    await createFolder(page, alpha);
+    await createFolder(page, beta);
+    await createFolder(page, gamma);
+
+    const folderRow = (name) =>
+      page.locator(".tree-row.tree-folder").filter({ hasText: name }).first();
+    const parentOf = (name) =>
+      page.evaluate(async (title) => {
+        const tree = await fetch("/api/tree").then((response) => response.json());
+        return tree.folders.find((item) => item.name === title)?.parentId ?? null;
+      }, name);
+
+    const alphaId = await folderRow(alpha).getAttribute("data-create-folder-id");
+    const betaId = await folderRow(beta).getAttribute("data-create-folder-id");
+
+    await folderRow(gamma).dragTo(folderRow(alpha));
+    await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
+
+    // A folder that has contents moves as a whole subtree.
+    await folderRow(alpha).dragTo(folderRow(beta));
+    await expect.poll(() => parentOf(alpha), { timeout: 10_000 }).toBe(betaId);
+    await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
+
+    // Moving a folder opens its new parent, so the dragged folder is already
+    // visible inside it and can be dragged straight back out.
+    await expect(folderRow(alpha)).toBeVisible();
+    const nav = page.locator(".sidebar-nav");
+    const navBox = await nav.boundingBox();
+    await folderRow(alpha).dragTo(nav, {
+      targetPosition: { x: Math.round(navBox.width / 2), y: navBox.height - 20 },
+    });
+    await expect.poll(() => parentOf(alpha), { timeout: 10_000 }).toBe(null);
+    await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
+  });
+
   test("imports Markdown files dropped on the sidebar", async ({ page }) => {
     test.setTimeout(90_000);
     const username = uniqueName("e2e_import_");

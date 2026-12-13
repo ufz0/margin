@@ -4,6 +4,7 @@ import DocumentTree, {
   documentDisplayTitle,
   folderDisplayName,
   getAncestorFolderIds,
+  getSubtreeIds,
 } from "./DocumentTree.jsx";
 import AccessDialog from "./AccessDialog.jsx";
 import ManageAccountDialog from "./ManageAccountDialog.jsx";
@@ -163,6 +164,7 @@ export default function Sidebar({
   const [documentAccess, setDocumentAccess] = useState(null);
   const [accountMenuAnchor, setAccountMenuAnchor] = useState(null);
   const [draggingDocumentId, setDraggingDocumentId] = useState(null);
+  const [draggingFolderId, setDraggingFolderId] = useState(null);
   const [dropFolderId, setDropFolderId] = useState(null);
   const [fileDragActive, setFileDragActive] = useState(false);
   const [fileDropFolderId, setFileDropFolderId] = useState(null);
@@ -503,30 +505,65 @@ export default function Sidebar({
     return null;
   }, []);
 
+  // A folder dropped inside itself or one of its own subfolders would take the
+  // subtree with it, so those rows are never offered as a target.
+  const draggingFolderSubtree = useMemo(
+    () => (draggingFolderId ? getSubtreeIds(tree?.folders ?? [], draggingFolderId) : null),
+    [draggingFolderId, tree?.folders],
+  );
+
+  const isBlockedFolderDrop = useCallback(
+    (folderId) =>
+      Boolean(draggingFolderSubtree) &&
+      folderId != null &&
+      draggingFolderSubtree.has(String(folderId)),
+    [draggingFolderSubtree],
+  );
+
   const handleDocumentDragStart = useCallback((event, document) => {
     const id = String(document.id);
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("application/x-margin-document", id);
     event.dataTransfer.setData("text/plain", documentDisplayTitle(document));
     setDraggingDocumentId(id);
+    setDraggingFolderId(null);
     setDropFolderId(null);
     setRowMenu(null);
     setContextMenu(null);
   }, []);
 
-  const clearDocumentDrag = useCallback(() => {
+  const handleFolderDragStart = useCallback((event, folder) => {
+    const id = String(folder.id);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-margin-folder", id);
+    event.dataTransfer.setData("text/plain", folderDisplayName(folder));
+    setDraggingFolderId(id);
     setDraggingDocumentId(null);
+    setDropFolderId(null);
+    setRowMenu(null);
+    setContextMenu(null);
+  }, []);
+
+  const clearDrag = useCallback(() => {
+    setDraggingDocumentId(null);
+    setDraggingFolderId(null);
     setDropFolderId(null);
   }, []);
 
   const handleTreeDragOver = useCallback(
     (event) => {
-      if (!draggingDocumentId) return;
+      if (!draggingDocumentId && !draggingFolderId) return;
+      const targetFolderId = dropTargetFolderId(event);
+      // Declining to prevent the default is what tells the browser the drop is refused.
+      if (isBlockedFolderDrop(targetFolderId)) {
+        setDropFolderId(null);
+        return;
+      }
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
-      setDropFolderId(dropTargetFolderId(event) ?? "root");
+      setDropFolderId(targetFolderId ?? "root");
     },
-    [draggingDocumentId, dropTargetFolderId],
+    [draggingDocumentId, draggingFolderId, dropTargetFolderId, isBlockedFolderDrop],
   );
 
   const handleTreeDragLeave = useCallback((event) => {
@@ -536,22 +573,40 @@ export default function Sidebar({
 
   const handleTreeDrop = useCallback(
     (event) => {
-      if (!draggingDocumentId) return;
-      event.preventDefault();
+      if (!draggingDocumentId && !draggingFolderId) return;
       const targetFolderId = dropTargetFolderId(event);
+      if (isBlockedFolderDrop(targetFolderId)) {
+        clearDrag();
+        return;
+      }
+      event.preventDefault();
+
+      if (draggingFolderId) {
+        const folder = (tree?.folders ?? []).find(
+          (item) => String(item.id) === String(draggingFolderId),
+        );
+        clearDrag();
+        if (!folder || (folder.parentId ?? null) === targetFolderId) return;
+        void handleMoveFolder(folder.id, targetFolderId).catch(() => {});
+        return;
+      }
+
       const document = (tree?.documents ?? []).find(
         (item) => String(item.id) === String(draggingDocumentId),
       );
-      clearDocumentDrag();
-      if (!document) return;
-      if ((document.folderId ?? null) === targetFolderId) return;
+      clearDrag();
+      if (!document || (document.folderId ?? null) === targetFolderId) return;
       void handleMoveDocument(document.id, targetFolderId).catch(() => {});
     },
     [
       draggingDocumentId,
+      draggingFolderId,
       dropTargetFolderId,
+      isBlockedFolderDrop,
+      clearDrag,
+      tree?.folders,
       tree?.documents,
-      clearDocumentDrag,
+      handleMoveFolder,
       handleMoveDocument,
     ],
   );
@@ -1192,7 +1247,7 @@ export default function Sidebar({
 
           <nav
             className={`sidebar-nav${
-              (draggingDocumentId && dropFolderId === "root") ||
+              ((draggingDocumentId || draggingFolderId) && dropFolderId === "root") ||
               (fileDragActive && fileDropFolderId == null)
                 ? " is-root-drop-target"
                 : ""
@@ -1261,13 +1316,18 @@ export default function Sidebar({
                 currentUserId={user?.id}
                 expandedFolders={expandedFolders}
                 menuOpenKey={rowMenu?.key ?? null}
-                dropFolderId={draggingDocumentId ? dropFolderId : fileDropFolderId}
+                dropFolderId={
+                  draggingDocumentId || draggingFolderId ? dropFolderId : fileDropFolderId
+                }
                 draggingDocumentId={draggingDocumentId}
+                draggingFolderId={draggingFolderId}
                 onToggleFolder={toggleFolder}
                 onOpenDocument={onOpenDocument}
                 onOpenRowMenu={handleOpenRowMenu}
                 onDocumentDragStart={handleDocumentDragStart}
-                onDocumentDragEnd={clearDocumentDrag}
+                onDocumentDragEnd={clearDrag}
+                onFolderDragStart={handleFolderDragStart}
+                onFolderDragEnd={clearDrag}
                 onRequestCreateDocument={(event) =>
                   openDialog(
                     { type: "create-document", folderId: null, folderName: null },
