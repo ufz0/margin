@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api.js";
 import { AlertCircle, Globe, Loader, Lock } from "./Icons.jsx";
+import UserAvatar from "./UserAvatar.jsx";
 import "./access.css";
 
 function errorMessage(error) {
@@ -369,13 +370,12 @@ function AccessPerson({ person, checked, disabled, note, badge, onToggle }) {
         onChange={onToggle}
         aria-label={`Allow ${person.username}`}
       />
-      <span
-        className="avatar sm access-avatar"
-        style={person.color ? { backgroundColor: person.color } : undefined}
-        aria-hidden="true"
-      >
-        {initialsFor(person.username)}
-      </span>
+      <UserAvatar
+        user={person}
+        size="sm"
+        className="access-avatar"
+        initials={initialsFor(person.username)}
+      />
       <span className="access-person-text">
         <span className="access-person-name">
           {person.username}

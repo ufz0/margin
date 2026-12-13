@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import AdminMemberDialog from "./AdminMemberDialog.jsx";
+import UserAvatar from "../components/UserAvatar.jsx";
 import {
   AlertCircle,
   ArrowLeft,
@@ -364,13 +365,11 @@ export default function AdminSettings({ user, onClose }) {
                         onClick={() => setSelectedMember(member)}
                         aria-label={`Manage ${member.username}`}
                       >
-                        <span
-                          className="avatar sm"
-                          style={{ backgroundColor: member.color }}
-                          aria-hidden="true"
-                        >
-                          {initialsFor(member.username)}
-                        </span>
+                        <UserAvatar
+                          user={member}
+                          size="sm"
+                          initials={initialsFor(member.username)}
+                        />
                         <span className="admin-member-name truncate">
                           {member.username}
                           {member.id === user.id ? (

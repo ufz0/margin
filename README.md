@@ -8,11 +8,14 @@ show exactly who is writing where.
 ## What it does
 
 - **Accounts** — register or sign in with a username and password. Sessions are httpOnly cookies.
-- **Account menu** — the account button in the bottom-left shows your username, role and join
-  date, and opens self-service actions: change your username, change your password (your other
-  sessions are signed out), or delete your account. Deleting transfers the folders and documents
-  you created to the workspace owner and makes your shared documents private again. The workspace
-  owner — the first account — cannot delete their own account.
+- **Account menu** — the account button in the bottom-left shows your username, role and join date
+  and opens **Manage account**: set a profile picture, change your username, change your password
+  (your other sessions are signed out), or delete your account. Deleting transfers the folders and
+  documents you created to the workspace owner and makes your shared documents private again. The
+  workspace owner — the first account — cannot delete their own account.
+- **Profile pictures** — a PNG, JPEG, GIF or WebP up to 5 MB, one file per account, shown wherever
+  your identity is, including live cursors. Without one the generated colored-initials circle is
+  used.
 - **Workspace admin** — the first account becomes the administrator. Admins can turn self-signup
   on or off, create accounts, change passwords, promote or demote other admins, and disable or
   delete accounts. Accounts created by an admin start on a temporary password and must change it
@@ -159,8 +162,10 @@ spoof their forwarded address.
   with the port; `Host` alone drops it, which would make every proxied write look cross-origin.
 - Production responses include a Content Security Policy, frame denial, referrer and permissions
   policies. HSTS is sent when the request arrives over HTTPS.
-- Image storage is capped per document and per account, and collaboration messages and document
-  state have size limits to keep a single account from exhausting server storage.
+- Image storage is capped per document and per account, profile pictures are capped at one file of
+  5 MB per account, and collaboration messages and document state have size limits to keep a single
+  account from exhausting server storage. Picture uploads are identified by their magic bytes, not
+  the declared content type.
 - A folder owner cannot move or re-share a folder that contains documents owned by someone else;
   only an administrator can change its effective access.
 - Public links are owner-controlled: the owner can always see and revoke theirs, even after losing

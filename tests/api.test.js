@@ -224,6 +224,7 @@ function assertUserShape(user) {
     "color",
     "createdAt",
     "disabled",
+    "hasAvatar",
     "id",
     "isAdmin",
     "mustChangePassword",
@@ -235,6 +236,7 @@ function assertUserShape(user) {
   assert.equal(typeof user.isAdmin, "boolean");
   assert.equal(typeof user.disabled, "boolean");
   assert.equal(typeof user.mustChangePassword, "boolean");
+  assert.equal(typeof user.hasAvatar, "boolean");
   assert.equal(typeof user.createdAt, "number");
 }
 
@@ -944,6 +946,100 @@ test("the workspace owner cannot delete their own account", async () => {
   assert.equal(response.status, 403);
   assert.match(response.body.error, /owner/i);
   assert.equal((await adminSession.client.request("/api/auth/me")).status, 200);
+});
+
+test("users can set, replace and remove their profile picture", async () => {
+  const member = await registerUser();
+  assert.equal(member.user.hasAvatar, false);
+  assert.equal(
+    (await member.client.request(`/api/users/${member.user.id}/avatar`)).status,
+    404,
+  );
+
+  const uploaded = await member.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(uploaded.status, 200, JSON.stringify(uploaded.body));
+  assert.equal(uploaded.body.user.hasAvatar, true);
+  assertUserShape(uploaded.body.user);
+
+  const fetched = await fetch(`${baseUrl}/api/users/${member.user.id}/avatar`, {
+    headers: { Cookie: member.client.jar.header() },
+  });
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await fetched.arrayBuffer()), TINY_PNG);
+
+  // Another member sees the picture; anonymous callers do not.
+  const other = await registerUser();
+  assert.equal(
+    (await other.client.request(`/api/users/${member.user.id}/avatar`)).status,
+    200,
+  );
+  assert.equal(
+    (await fetch(`${baseUrl}/api/users/${member.user.id}/avatar`)).status,
+    401,
+  );
+
+  // A new picture replaces the old file instead of stacking up.
+  const gif = Buffer.concat([Buffer.from("GIF89a", "ascii"), Buffer.alloc(64)]);
+  const replaced = await member.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: gif,
+    headers: { "Content-Type": "image/gif" },
+  });
+  assert.equal(replaced.status, 200);
+  const fetchedGif = await fetch(`${baseUrl}/api/users/${member.user.id}/avatar`, {
+    headers: { Cookie: member.client.jar.header() },
+  });
+  assert.equal(fetchedGif.headers.get("content-type"), "image/gif");
+  assert.deepEqual(await fs.readdir(path.join(dataDir, "avatars")), [
+    `${member.user.id}.gif`,
+  ]);
+
+  // Removing falls back to the generated avatar.
+  const removed = await member.client.request("/api/auth/avatar", { method: "DELETE" });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.body.user.hasAvatar, false);
+  assert.equal(
+    (await member.client.request(`/api/users/${member.user.id}/avatar`)).status,
+    404,
+  );
+  assert.deepEqual(await fs.readdir(path.join(dataDir, "avatars")), []);
+
+  // Garbage and oversized uploads are rejected.
+  const garbage = await member.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: Buffer.from("not an image at all"),
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(garbage.status, 415);
+  const oversized = await member.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: Buffer.alloc(5 * 1024 * 1024 + 64),
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(oversized.status, 413);
+
+  // Deleting an account removes its picture from disk.
+  const doomed = await registerUser();
+  await doomed.client.request("/api/auth/avatar", {
+    method: "POST",
+    rawBody: TINY_PNG,
+    headers: { "Content-Type": "image/png" },
+  });
+  assert.equal(
+    (
+      await adminSession.client.request(`/api/admin/users/${doomed.user.id}`, {
+        method: "DELETE",
+      })
+    ).status,
+    204,
+  );
+  const files = await fs.readdir(path.join(dataDir, "avatars"));
+  assert.equal(files.includes(`${doomed.user.id}.png`), false);
 });
 
 test("an account created by an admin must change its temporary password before first use", async () => {

@@ -6,16 +6,16 @@ import DocumentTree, {
   getAncestorFolderIds,
 } from "./DocumentTree.jsx";
 import AccessDialog from "./AccessDialog.jsx";
-import AccountDialog from "./AccountDialog.jsx";
+import ManageAccountDialog from "./ManageAccountDialog.jsx";
 import SidebarDialogs from "./SidebarDialogs.jsx";
 import SidebarMenu from "./SidebarMenu.jsx";
+import UserAvatar from "./UserAvatar.jsx";
 import {
   AlertCircle,
   FilePlus,
   FileText,
   FolderPlus,
   Loader,
-  Lock,
   LogOut,
   LogoMark,
   Moon,
@@ -28,6 +28,7 @@ import {
   Shield,
   Sun,
   Trash,
+  User,
   Users,
   X,
 } from "./Icons.jsx";
@@ -431,12 +432,12 @@ export default function Sidebar({
     focusSoon(target);
   }, []);
 
-  const openAccountDialog = useCallback((type) => {
+  const openAccountDialog = useCallback(() => {
     dialogTriggerRef.current = accountButtonRef.current;
     setRowMenu(null);
     setContextMenu(null);
     setAccountMenuAnchor(null);
-    setAccountDialog(type);
+    setAccountDialog("manage");
   }, []);
 
   const closeAccountDialog = useCallback(() => {
@@ -936,30 +937,11 @@ export default function Sidebar({
     const ThemeIcon = isDark ? Moon : Sun;
     return [
       {
-        key: "change-username",
-        label: "Change username",
-        icon: Pencil,
-        onSelect: () => openAccountDialog("username"),
+        key: "manage-account",
+        label: "Manage account",
+        icon: User,
+        onSelect: () => openAccountDialog(),
       },
-      {
-        key: "change-password",
-        label: "Change password",
-        icon: Lock,
-        onSelect: () => openAccountDialog("password"),
-      },
-      // The workspace owner is the first account; it may not delete itself.
-      ...(isOwner
-        ? []
-        : [
-            { key: "account-separator", separator: true },
-            {
-              key: "delete-account",
-              label: "Delete account",
-              icon: Trash,
-              danger: true,
-              onSelect: () => openAccountDialog("delete"),
-            },
-          ]),
       { key: "workspace-separator", separator: true },
       ...(user?.isAdmin
         ? [
@@ -1000,7 +982,6 @@ export default function Sidebar({
     onSignOut,
     onOpenAdmin,
     user?.isAdmin,
-    isOwner,
     openAccountDialog,
     accountMenuAnchor,
   ]);
@@ -1010,13 +991,7 @@ export default function Sidebar({
     const memberSince = formatMemberSince(user.createdAt);
     return (
       <div className="sidebar-menu-account">
-        <span
-          className="avatar sm"
-          style={user.color ? { backgroundColor: user.color } : undefined}
-          aria-hidden="true"
-        >
-          {initial}
-        </span>
+        <UserAvatar user={user} size="sm" initials={initial} />
         <span className="sidebar-menu-account-text">
           <span className="sidebar-menu-account-name truncate">{username}</span>
           <span className="sidebar-menu-account-meta">
@@ -1311,13 +1286,7 @@ export default function Sidebar({
               aria-expanded={Boolean(accountMenuAnchor)}
               aria-label={`Account menu for ${username}`}
             >
-              <span
-                className="avatar"
-                style={user?.color ? { background: user.color } : undefined}
-                aria-hidden="true"
-              >
-                {initial}
-              </span>
+              <UserAvatar user={user} initials={initial} />
               <span className="sidebar-account-text">
                 <span className="sidebar-username truncate">{username}</span>
                 <span className="sidebar-account-meta">
@@ -1385,10 +1354,10 @@ export default function Sidebar({
       ) : null}
 
       {accountDialog ? (
-        <AccountDialog
+        <ManageAccountDialog
           key={accountDialog}
-          type={accountDialog}
           user={user}
+          isOwner={isOwner}
           onClose={closeAccountDialog}
           onUpdatedUser={onUpdateUser}
           onAccountDeleted={onAccountDeleted}

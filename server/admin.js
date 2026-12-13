@@ -7,6 +7,7 @@ import {
   validateNewPassword,
   validateUsername,
 } from "./auth.js";
+import { removeAvatarFiles } from "./avatars.js";
 import { closeUserConnections } from "./collab.js";
 import {
   getDb,
@@ -188,7 +189,7 @@ adminRouter.patch("/users/:id", async (req, res) => {
   res.json({ user: toUser(getUserRow(target.id)) });
 });
 
-adminRouter.delete("/users/:id", (req, res) => {
+adminRouter.delete("/users/:id", async (req, res) => {
   const db = getDb();
   const target = getUserRow(req.params.id);
   if (!target) throw new HttpError(404, "Account not found.");
@@ -223,5 +224,6 @@ adminRouter.delete("/users/:id", (req, res) => {
   closeUserConnections(target.id, "Account deleted");
   closeEventStreams({ userId: target.id });
   notifyWorkspaceChanged({ reason: "account-deleted", userId: target.id });
+  await removeAvatarFiles(target.id);
   res.status(204).end();
 });

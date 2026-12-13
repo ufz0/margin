@@ -269,6 +269,17 @@ svg {
   font-size: 10px;
 }
 
+.avatar.has-picture {
+  overflow: hidden;
+}
+
+.avatar.has-picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .avatar-stack {
   display: flex;
   align-items: center;

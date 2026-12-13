@@ -193,6 +193,21 @@ export const Users = (p) => (
   </Svg>
 );
 
+export const User = (p) => (
+  <Svg {...p}>
+    <circle cx="12" cy="8" r="3.6" />
+    <path d="M5.5 19.5a6.5 6.5 0 0 1 13 0" />
+  </Svg>
+);
+
+export const Upload = (p) => (
+  <Svg {...p}>
+    <path d="M12 15V4.5" />
+    <path d="m7.5 9 4.5-4.5L16.5 9" />
+    <path d="M4.5 16.5v2a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-2" />
+  </Svg>
+);
+
 export const Eye = (p) => (
   <Svg {...p}>
     <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
