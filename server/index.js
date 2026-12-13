@@ -80,6 +80,24 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use("/api", attachUser);
+
+// An account that an administrator created and that still runs on its
+// temporary password may only reach the endpoints that let it set a new one.
+// Everything else is refused until the password belongs to the account owner.
+const TEMPORARY_PASSWORD_ALLOWED_PATHS = new Set([
+  "/auth/config",
+  "/auth/me",
+  "/auth/logout",
+  "/auth/password",
+]);
+app.use("/api", (req, res, next) => {
+  if (!req.user?.mustChangePassword) return next();
+  if (TEMPORARY_PASSWORD_ALLOWED_PATHS.has(req.path)) return next();
+  res.status(403).json({
+    error: "You must change your temporary password before you can use Margin.",
+  });
+});
+
 app.use("/api/auth", authRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api", eventsRouter);

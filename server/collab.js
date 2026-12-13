@@ -613,6 +613,10 @@ function handleUpgrade(request, socket, head) {
         ws.close(4401, "Not signed in");
         return;
       }
+      if (auth.user.mustChangePassword) {
+        ws.close(4403, "Temporary password must be changed");
+        return;
+      }
       if (!document) {
         ws.close(4404, "Document not found");
         return;

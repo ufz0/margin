@@ -110,7 +110,7 @@ export function getUserForSession(token) {
 
   const row = getDb()
     .prepare(
-      `SELECT u.id, u.username, u.color, u.is_admin, u.is_disabled, u.created_at, s.expires_at
+      `SELECT u.id, u.username, u.color, u.is_admin, u.is_disabled, u.must_change_password, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`,
@@ -145,7 +145,7 @@ export function createSession(userId) {
 function loadUserRow(userId) {
   return getDb()
     .prepare(
-      "SELECT id, username, color, is_admin, is_disabled, created_at FROM users WHERE id = ?",
+      "SELECT id, username, color, is_admin, is_disabled, must_change_password, created_at FROM users WHERE id = ?",
     )
     .get(userId);
 }
@@ -266,6 +266,8 @@ authRouter.post("/register", async (req, res) => {
     color: pickUserColor(),
     isAdmin: false,
     disabled: false,
+    // Self-signup sets the account's own password from the start.
+    mustChangePassword: false,
     createdAt: Date.now(),
   };
 
@@ -342,7 +344,7 @@ authRouter.post("/login", async (req, res) => {
 
   const row = getDb()
     .prepare(
-      `SELECT id, username, username_lower, password_salt, password_hash, color, is_admin, is_disabled, created_at
+      `SELECT id, username, username_lower, password_salt, password_hash, color, is_admin, is_disabled, must_change_password, created_at
        FROM users WHERE username_lower = ?`,
     )
     .get(rawUsername.trim().toLowerCase());
@@ -438,7 +440,7 @@ authRouter.post("/password", requireAuth, async (req, res) => {
 
   const { salt, hash } = await hashPassword(newPassword);
   db.prepare(
-    "UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?",
+    "UPDATE users SET password_salt = ?, password_hash = ?, must_change_password = 0 WHERE id = ?",
   ).run(salt, hash, req.user.id);
 
   // Every other session was authenticated with the old password, so it is

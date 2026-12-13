@@ -517,3 +517,56 @@
     font-size: 27px;
   }
 }
+
+/* ---------- Temporary password setup ---------- */
+
+.pwd-setup-page {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.pwd-setup-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: min(420px, 100%);
+}
+
+.pwd-setup-title {
+  margin-top: 22px;
+  font-family: var(--font-serif);
+  font-size: clamp(26px, 2.2vw, 30px);
+  font-weight: 400;
+  letter-spacing: -0.022em;
+  line-height: 1.15;
+}
+
+.pwd-setup-copy {
+  max-width: 44ch;
+  margin-top: 9px;
+  color: var(--text-muted);
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+
+.pwd-setup-identity {
+  margin-top: 6px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.pwd-setup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  margin-top: 24px;
+}
+
+.pwd-setup-signout {
+  align-self: center;
+  margin-top: 14px;
+}

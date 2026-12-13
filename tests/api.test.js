@@ -226,6 +226,7 @@ function assertUserShape(user) {
     "disabled",
     "id",
     "isAdmin",
+    "mustChangePassword",
     "username",
   ]);
   assert.match(user.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
@@ -233,6 +234,7 @@ function assertUserShape(user) {
   assert.match(user.color, /^#[0-9a-f]{6}$/i);
   assert.equal(typeof user.isAdmin, "boolean");
   assert.equal(typeof user.disabled, "boolean");
+  assert.equal(typeof user.mustChangePassword, "boolean");
   assert.equal(typeof user.createdAt, "number");
 }
 
@@ -629,6 +631,16 @@ test("admins can promote, disable, change passwords, and delete accounts", async
     body: { username: targetName, password: PASSWORD },
   });
   assert.equal(targetLogin.status, 200);
+  assert.equal(targetLogin.body.user.mustChangePassword, true);
+
+  // The admin-created account starts on a temporary password; it sets its own
+  // before the workspace opens for it.
+  const targetSetup = await targetClient.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: PASSWORD, newPassword: "target-own-pass-1" },
+  });
+  assert.equal(targetSetup.status, 200);
+  assert.equal(targetSetup.body.user.mustChangePassword, false);
 
   const promoted = await adminClient.request(`/api/admin/users/${target.id}`, {
     method: "PATCH",
@@ -932,6 +944,86 @@ test("the workspace owner cannot delete their own account", async () => {
   assert.equal(response.status, 403);
   assert.match(response.body.error, /owner/i);
   assert.equal((await adminSession.client.request("/api/auth/me")).status, 200);
+});
+
+test("an account created by an admin must change its temporary password before first use", async () => {
+  assert.ok(adminSession, "the bootstrap admin should have been created");
+  const invitedName = uniqueUsername("invited");
+  const created = await adminSession.client.request("/api/admin/users", {
+    method: "POST",
+    body: { username: invitedName, password: PASSWORD },
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.user.mustChangePassword, true);
+  assertUserShape(created.body.user);
+
+  // Self-registered accounts set their own password from the start.
+  const selfRegistered = await registerUser();
+  assert.equal(selfRegistered.user.mustChangePassword, false);
+
+  const client = createClient();
+  const login = await client.request("/api/auth/login", {
+    method: "POST",
+    body: { username: invitedName, password: PASSWORD },
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.body.user.mustChangePassword, true);
+  assert.equal(login.body.isOwner, false);
+
+  // Only the session and the password change are reachable.
+  const me = await client.request("/api/auth/me");
+  assert.equal(me.status, 200);
+  assert.equal(me.body.user.mustChangePassword, true);
+  const tree = await client.request("/api/tree");
+  assert.equal(tree.status, 403);
+  assert.match(tree.body.error, /temporary password/i);
+  assert.equal(
+    (
+      await client.request("/api/documents", {
+        method: "POST",
+        body: { title: "Too early" },
+      })
+    ).status,
+    403,
+  );
+  assert.equal((await client.request("/api/admin/settings")).status, 403);
+  assert.equal((await client.request("/api/users")).status, 403);
+
+  // Collaboration sockets are closed for an account still on its temporary
+  // password, before any document is opened.
+  const socket = new WebSocket(`${wsBaseUrl}/collab/${randomUUID()}`, {
+    headers: { Cookie: client.jar.header() },
+  });
+  const closeCode = await withTimeout(
+    new Promise((resolve) => socket.once("close", (code) => resolve(code))),
+    5000,
+    "collab socket to close for a pending password",
+  );
+  assert.equal(closeCode, 4403);
+
+  // Changing the temporary password lifts the restriction.
+  const changed = await client.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: PASSWORD, newPassword: "own-pass-321" },
+  });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.user.mustChangePassword, false);
+
+  assert.equal((await client.request("/api/tree")).status, 200);
+  const document = await client.request("/api/documents", {
+    method: "POST",
+    body: { title: "Finally" },
+  });
+  assert.equal(document.status, 201);
+
+  // The new password signs in without the restriction.
+  const fresh = createClient();
+  const freshLogin = await fresh.request("/api/auth/login", {
+    method: "POST",
+    body: { username: invitedName, password: "own-pass-321" },
+  });
+  assert.equal(freshLogin.status, 200);
+  assert.equal(freshLogin.body.user.mustChangePassword, false);
 });
 
 test("register creates a user and a session cookie", async () => {
@@ -3128,6 +3220,12 @@ test("workspace event streams end when their session is revoked", async () => {
     ).status,
     200,
   );
+  // The account leaves its temporary password behind before opening any feed.
+  const managedSetup = await managed.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: PASSWORD, newPassword: "managed-own-pass-1" },
+  });
+  assert.equal(managedSetup.status, 200);
   const managedStream = await openEventStream(baseUrl, managed.jar.header());
   try {
     const reset = await adminSession.client.request(`/api/admin/users/${created.body.user.id}`, {
@@ -3194,6 +3292,12 @@ test("deleting an account does not leave its documents publicly shared", async (
     ).status,
     200,
   );
+  // The admin-created account replaces its temporary password before use.
+  const ownerSetup = await owner.request("/api/auth/password", {
+    method: "POST",
+    body: { currentPassword: PASSWORD, newPassword: "share-own-pass-1" },
+  });
+  assert.equal(ownerSetup.status, 200);
 
   const document = (
     await owner.request("/api/documents", {

@@ -3,6 +3,7 @@ import { useAuth } from "./context/AuthContext.jsx";
 import { useWorkspace } from "./hooks/useWorkspace.js";
 import AuthPage from "./pages/AuthPage.jsx";
 import AdminSettings from "./pages/AdminSettings.jsx";
+import PasswordSetupPage from "./pages/PasswordSetupPage.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import EmptyState from "./components/EmptyState.jsx";
 import EditorPane from "./editor/EditorPane.jsx";
@@ -48,7 +49,11 @@ export default function App() {
   const autoOpened = useRef(false);
   const publicId = publicDocumentId();
 
-  const workspace = useWorkspace(Boolean(user) && !publicId);
+  // Accounts created by an administrator stay on a temporary password until
+  // they set their own; the workspace stays closed for them.
+  const pendingPassword = Boolean(user?.mustChangePassword);
+
+  const workspace = useWorkspace(Boolean(user) && !publicId && !pendingPassword);
   const { tree, loading: treeLoading } = workspace;
 
   useEffect(() => {
@@ -233,6 +238,16 @@ export default function App() {
         onToggleTheme={toggleTheme}
         allowRegister={authConfig.selfSignupEnabled || !authConfig.hasUsers}
         firstUser={!authConfig.hasUsers}
+      />
+    );
+  }
+
+  if (pendingPassword) {
+    return (
+      <PasswordSetupPage
+        user={user}
+        onComplete={updateUser}
+        onSignOut={handleSignOut}
       />
     );
   }

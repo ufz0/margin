@@ -26,7 +26,7 @@ adminRouter.use(requireAuth, requireAdmin);
 function listUsers(db) {
   return db
     .prepare(
-      `SELECT id, username, color, is_admin, is_disabled, created_at
+      `SELECT id, username, color, is_admin, is_disabled, must_change_password, created_at
        FROM users
        ORDER BY created_at ASC, username COLLATE NOCASE ASC`,
     )
@@ -37,7 +37,7 @@ function listUsers(db) {
 function getUserRow(id) {
   return getDb()
     .prepare(
-      "SELECT id, username, color, is_admin, is_disabled, created_at FROM users WHERE id = ?",
+      "SELECT id, username, color, is_admin, is_disabled, must_change_password, created_at FROM users WHERE id = ?",
     )
     .get(id);
 }
@@ -88,10 +88,12 @@ adminRouter.post("/users", async (req, res) => {
   };
 
   try {
+    // The password an admin sets is a temporary one: the account has to
+    // replace it at its first sign-in before it can use the workspace.
     db.prepare(
       `INSERT INTO users
-         (id, username, username_lower, password_salt, password_hash, color, is_admin, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+         (id, username, username_lower, password_salt, password_hash, color, is_admin, must_change_password, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?)`,
     ).run(
       user.id,
       user.username,
@@ -108,7 +110,7 @@ adminRouter.post("/users", async (req, res) => {
     throw error;
   }
 
-  res.status(201).json({ user });
+  res.status(201).json({ user: toUser(getUserRow(user.id)) });
 });
 
 adminRouter.patch("/users/:id", async (req, res) => {

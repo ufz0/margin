@@ -15,7 +15,8 @@ show exactly who is writing where.
   owner — the first account — cannot delete their own account.
 - **Workspace admin** — the first account becomes the administrator. Admins can turn self-signup
   on or off, create accounts, change passwords, promote or demote other admins, and disable or
-  delete accounts.
+  delete accounts. Accounts created by an admin start on a temporary password and must change it
+  at their first sign-in.
 - **Shared workspace** — everyone sees the folders and documents they have access to.
 - **Folder permissions** — folders can be restricted to specific people. Documents inherit their
   folder’s permissions and can narrow them, but can never include people outside the folder.
@@ -221,6 +222,9 @@ candidate before it is returned.
 - Admins can turn self-signup off from **Admin settings** and create accounts there instead.
 - Disabled accounts are signed out and can't sign back in until re-enabled. Deleting an account
   transfers the folders and documents it created to the administrator performing the deletion.
+- Accounts created by an administrator start on a temporary password. Their first sign-in opens a
+  password-setup screen instead of the workspace, and the server refuses every other endpoint —
+  including collaboration sockets — until the password has been replaced with their own.
 - Passwords are hashed with scrypt and a per-user salt. Sessions expire after 30 days.
 - Uploaded images (PNG, JPEG, GIF and WebP, up to 10 MB) are stored in the data directory under
   `images/`; remote image URLs are never downloaded or stored by the server.
