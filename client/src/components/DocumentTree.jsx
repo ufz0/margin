@@ -470,6 +470,9 @@ function PinnedRow({
           dragging ? " is-dragging" : ""
         }`}
         style={{ "--tree-indent": `${indent}px` }}
+        // The row identity attribute lets the sidebar resolve a right-click or
+        // a file drop on this row the same way it resolves a tree folder row.
+        data-create-folder-id={isFolder ? id : undefined}
       >
         <button
           type="button"
