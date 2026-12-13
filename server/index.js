@@ -5,6 +5,7 @@ import cookieParser from "cookie-parser";
 import express from "express";
 import { adminRouter } from "./admin.js";
 import { attachUser, authRouter } from "./auth.js";
+import { initAvatarIndex } from "./avatars.js";
 import { attachCollab, closeCollab } from "./collab.js";
 import { DATA_DIR, DIST_DIR, HOST, IS_PRODUCTION, PORT, TRUST_PROXY } from "./config.js";
 import { closeDb, ensureSearchIndex, getDb } from "./db.js";
@@ -168,6 +169,7 @@ attachCollab(server);
 
 async function start() {
   getDb();
+  initAvatarIndex();
   await ensureSearchIndex();
 
   await new Promise((resolve, reject) => {

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { AlertCircle, CheckCircle, Loader, Trash } from "../components/Icons.jsx";
+import UserAvatar from "../components/UserAvatar.jsx";
 
 function initialsFor(name) {
   const clean = String(name || "").trim();
@@ -190,13 +191,7 @@ export default function AdminMemberDialog({
         aria-busy={busy || undefined}
       >
         <div className="admin-member-dialog-head">
-          <span
-            className="avatar lg"
-            style={{ backgroundColor: member.color }}
-            aria-hidden="true"
-          >
-            {initialsFor(member.username)}
-          </span>
+          <UserAvatar user={member} size="lg" initials={initialsFor(member.username)} />
           <div className="admin-member-dialog-title">
             <h2 id={headingId}>Manage {member.username}</h2>
             <p id={descriptionId}>

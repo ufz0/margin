@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import express from "express";
 import { Router } from "express";
 import { COOKIE_SECURE } from "./config.js";
 import {
@@ -9,6 +10,7 @@ import {
   toUser,
 } from "./db.js";
 import { HttpError } from "./errors.js";
+import { MAX_AVATAR_BYTES, removeAvatarFiles, saveAvatar } from "./avatars.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 import { createFailureLimiter } from "./rateLimit.js";
 
@@ -268,6 +270,8 @@ authRouter.post("/register", async (req, res) => {
     disabled: false,
     // Self-signup sets the account's own password from the start.
     mustChangePassword: false,
+    // A picture arrives later through the upload endpoint, if at all.
+    hasAvatar: false,
     createdAt: Date.now(),
   };
 
@@ -540,6 +544,24 @@ authRouter.delete("/account", requireAuth, async (req, res) => {
     console.error(`[auth] Could not notify workspace: ${error.message}`);
   }
 
+  await removeAvatarFiles(req.user.id);
   clearSessionCookie(res, req.secure);
   res.status(204).end();
+});
+
+// The raw body is the picture itself; the magic bytes decide the type, so the
+// declared Content-Type only travels along for the browser's benefit.
+authRouter.post(
+  "/avatar",
+  requireAuth,
+  express.raw({ type: () => true, limit: MAX_AVATAR_BYTES }),
+  async (req, res) => {
+    await saveAvatar(req.user.id, req.body);
+    res.json({ user: toUser(loadUserRow(req.user.id)) });
+  },
+);
+
+authRouter.delete("/avatar", requireAuth, async (req, res) => {
+  await removeAvatarFiles(req.user.id);
+  res.json({ user: toUser(loadUserRow(req.user.id)) });
 });

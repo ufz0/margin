@@ -48,14 +48,29 @@ export async function api(path, { method = "GET", body, signal } = {}) {
 
 /** Uploads one image for a document and returns its server metadata. */
 export async function uploadDocumentImage(documentId, file) {
+  return postRawFile(
+    `/documents/${documentId}/images`,
+    file,
+    "Couldn't upload that image.",
+  );
+}
+
+/** Uploads the signed-in user's profile picture and returns the updated user. */
+export async function uploadAvatar(file) {
+  return postRawFile("/auth/avatar", file, "Couldn't upload that picture.");
+}
+
+/**
+ * Posts a raw file body — the shared shape of the two upload endpoints. The
+ * server reads the magic bytes, so the declared type only travels along.
+ */
+async function postRawFile(path, file, fallbackMessage) {
   let response;
   try {
-    response = await fetch(`${BASE}/documents/${documentId}/images`, {
+    response = await fetch(`${BASE}${path}`, {
       method: "POST",
       credentials: "same-origin",
-      headers: {
-        "Content-Type": file.type || "application/octet-stream",
-      },
+      headers: { "Content-Type": file.type || "application/octet-stream" },
       body: file,
     });
   } catch {
@@ -73,7 +88,7 @@ export async function uploadDocumentImage(documentId, file) {
     if (response.status === 401) {
       window.dispatchEvent(new Event("margin:unauthorized"));
     }
-    throw new ApiError(data?.error || "Couldn't upload that image.", response.status);
+    throw new ApiError(data?.error || fallbackMessage, response.status);
   }
 
   return data;

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DB_PATH, ensureDataDirs } from "./config.js";
+import { hasAvatar } from "./avatars.js";
 import { readDocumentText } from "./ydoc.js";
 
 let db = null;
@@ -271,6 +272,7 @@ export function toUser(row) {
     isAdmin: Boolean(row.is_admin),
     disabled: Boolean(row.is_disabled),
     mustChangePassword: Boolean(row.must_change_password),
+    hasAvatar: hasAvatar(row.id),
     createdAt: row.created_at,
   };
 }

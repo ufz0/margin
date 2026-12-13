@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
 import { AlertCircle, Folder, Loader, Lock, Users } from "./Icons.jsx";
+import UserAvatar from "./UserAvatar.jsx";
 import {
   folderDisplayName,
   getFolderOptions,
@@ -505,13 +506,12 @@ export default function SidebarDialogs({
                             disabled={busy}
                             aria-label={`Invite ${person.username}`}
                           />
-                          <span
-                            className="avatar sm sidebar-invite-avatar"
-                            style={person.color ? { backgroundColor: person.color } : undefined}
-                            aria-hidden="true"
-                          >
-                            {initialsFor(person.username)}
-                          </span>
+                          <UserAvatar
+                            user={person}
+                            size="sm"
+                            className="sidebar-invite-avatar"
+                            initials={initialsFor(person.username)}
+                          />
                           <span className="sidebar-invite-name">{person.username}</span>
                           {person.isAdmin ? (
                             <span className="sidebar-invite-badge">Admin</span>

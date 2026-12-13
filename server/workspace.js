@@ -7,6 +7,7 @@ import {
   normalizeDocumentVisibility,
   normalizeFolderVisibility,
 } from "./access.js";
+import { readAvatar } from "./avatars.js";
 import {
   deleteDocumentState,
   pruneDocumentConnections,
@@ -1167,4 +1168,14 @@ workspaceRouter.get("/users", requireAuth, (_req, res) => {
     .map(toUser);
 
   res.json({ users });
+});
+
+// Profile pictures are visible to every signed-in member, the same audience
+// as the member list above. The /api no-store header keeps uploads visible
+// immediately because the URL is stable.
+workspaceRouter.get("/users/:id/avatar", requireAuth, async (req, res) => {
+  const avatar = await readAvatar(req.params.id);
+  if (!avatar) throw new HttpError(404, "No profile picture.");
+  res.type(avatar.contentType);
+  res.sendFile(avatar.filePath);
 });
