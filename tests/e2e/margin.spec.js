@@ -497,6 +497,40 @@ test.describe("workspace tree", () => {
     await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
   });
 
+  test("right-clicking a pinned document opens its full menu", async ({ page }) => {
+    const username = uniqueName("e2e_pinned_menu_");
+    const title = uniqueName("Pinned menu doc ");
+
+    await register(page, username);
+    await createDocument(page, title);
+
+    // Pin the document from the row menu in the tree.
+    const treeRow = page.locator(".sidebar-nav .tree-row").filter({ hasText: title }).first();
+    await treeRow.scrollIntoViewIfNeeded();
+    await treeRow.getByRole("button", { name: `More actions for ${title}` }).click();
+    const rowMenu = page.getByRole("menu");
+    await expect(rowMenu).toBeVisible();
+    await rowMenu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+
+    const pinned = page.locator(".sidebar-pinned");
+    await expect(pinned).toBeVisible();
+
+    // The right-click menu on the pinned row carries the document actions —
+    // not just the create buttons the blank-space menu shows.
+    const pinnedRow = pinned.locator(".tree-row").filter({ hasText: title }).first();
+    await pinnedRow.scrollIntoViewIfNeeded();
+    await pinnedRow.click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Document actions" });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Unpin", exact: true })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: /^New / })).toHaveCount(0);
+
+    // Unpinning from the context menu works like it does from the row menu.
+    await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+    await expect(pinned).toHaveCount(0);
+  });
+
   test("imports Markdown files dropped on the sidebar", async ({ page }) => {
     test.setTimeout(90_000);
     const username = uniqueName("e2e_import_");
