@@ -389,6 +389,114 @@ test.describe("workspace tree", () => {
     await expect.poll(() => parentOf(gamma), { timeout: 10_000 }).toBe(alphaId);
   });
 
+  test("pins documents and folders into a collapsible Pinned section", async ({ page }) => {
+    const username = uniqueName("e2e_pin_");
+    const title = uniqueName("Pinned doc ");
+    const folderName = uniqueName("Pinned folder ");
+    const nestedFolder = uniqueName("Nested folder ");
+    const nestedDoc = uniqueName("Nested doc ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await createFolder(page, folderName);
+
+    await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
+
+    const row = (name) => page.locator(".sidebar .tree-row").filter({ hasText: name }).first();
+
+    const openMenu = async (name) => {
+      // The row sits below the fold in a busy workspace; bringing it into view
+      // first keeps the More button clear of the sticky sidebar header.
+      await row(name).scrollIntoViewIfNeeded();
+      await row(name).getByRole("button", { name: `More actions for ${name}` }).click();
+      const menu = page.locator(".sidebar-menu");
+      await expect(menu).toBeVisible();
+      return menu;
+    };
+
+    // Something to pin along with the folder, so the section has to show more
+    // than the folder row itself.
+    const createInside = async (kind, name) => {
+      const menu = await openMenu(folderName);
+      await menu
+        .getByRole("menuitem", {
+          name: kind === "folder" ? "New folder here" : "New document here",
+        })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: kind === "folder" ? "New folder" : "New document",
+      });
+      await expect(dialog).toBeVisible();
+      await dialog.getByLabel(kind === "folder" ? "Name" : "Title").fill(name);
+      await dialog
+        .getByRole("button", { name: kind === "folder" ? "Create folder" : "Create document" })
+        .click();
+      await dialog.waitFor({ state: "hidden", timeout: 10_000 });
+      await page.waitForTimeout(300);
+    };
+
+    await createInside("folder", nestedFolder);
+    await createInside("document", nestedDoc);
+
+    // The icon is part of the contract: pinning has to change it, not just the label.
+    const iconMarkup = (item) => item.locator(".menu-icon svg").evaluate((svg) => svg.innerHTML);
+
+    let menu = await openMenu(folderName);
+    await menu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+    await page.waitForTimeout(400);
+
+    menu = await openMenu(title);
+    const pinItem = menu.getByRole("menuitem", { name: "Pin", exact: true });
+    await expect(pinItem).toBeVisible();
+    const pinIcon = await iconMarkup(pinItem);
+    await pinItem.click();
+
+    const pinned = page.locator(".sidebar-pinned");
+    await expect(pinned).toBeVisible();
+    await expect(pinned.locator(".sidebar-section-title")).toHaveText("Pinned");
+    // Folders are listed before documents.
+    await expect(pinned.locator(".tree-label")).toContainText([folderName, title]);
+
+    // A pinned folder carries its contents with it, and the row toggles them.
+    const pinnedLabels = pinned.locator(".tree-label");
+    const pinnedFolder = pinned.locator(".tree-row.tree-folder").first();
+    await expect(pinnedFolder).toBeVisible();
+    if (
+      (await pinnedFolder.locator(".tree-row-main").getAttribute("aria-expanded")) !== "true"
+    ) {
+      await pinnedFolder.locator(".tree-row-main").click();
+    }
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
+    await pinnedFolder.locator(".tree-row-main").click();
+    await expect(pinnedLabels).toHaveText([folderName, title]);
+    await pinnedFolder.locator(".tree-row-main").click();
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
+
+    // The pinned document's own menu now offers Unpin with a different icon.
+    menu = await openMenu(title);
+    const unpinItem = menu.getByRole("menuitem", { name: "Unpin", exact: true });
+    await expect(unpinItem).toBeVisible();
+    expect(await iconMarkup(unpinItem)).not.toBe(pinIcon);
+    await page.keyboard.press("Escape");
+
+    // The heading collapses the list and brings it back.
+    const heading = pinned.getByRole("button", { name: "Pinned", exact: true });
+    await expect(heading).toHaveAttribute("aria-expanded", "true");
+    await heading.click();
+    await expect(heading).toHaveAttribute("aria-expanded", "false");
+    await expect(pinned.locator(".tree-label")).toHaveCount(0);
+    await heading.click();
+    await expect(pinnedLabels).toContainText([folderName, nestedFolder, nestedDoc]);
+
+    // Unpinning both empties the section away.
+    menu = await openMenu(title);
+    await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+    await page.waitForTimeout(400);
+    menu = await openMenu(folderName);
+    await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+    await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
+  });
+
   test("imports Markdown files dropped on the sidebar", async ({ page }) => {
     test.setTimeout(90_000);
     const username = uniqueName("e2e_import_");

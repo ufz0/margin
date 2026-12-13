@@ -138,6 +138,22 @@
   letter-spacing: 0.01em;
 }
 
+/* Only the heading text collapses the section, so the toggle hugs its label
+   rather than stretching across the row. */
+.sidebar-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px 2px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.sidebar-section-toggle:hover {
+  color: var(--text);
+}
+
 .sidebar-section-actions {
   display: flex;
   align-items: center;
@@ -148,6 +164,23 @@
   width: 28px;
   height: 28px;
   border-radius: 6px;
+}
+
+/* Pinned documents sit above the tree and stay put while it scrolls. The list
+   scrolls on its own once it outgrows the space, so a long pinned list can
+   never squeeze the document tree away. */
+.sidebar-pinned {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 6px;
+}
+
+.sidebar-pinned-list {
+  max-height: 34vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .sidebar-nav {

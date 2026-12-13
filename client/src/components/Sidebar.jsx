@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DocumentTree, {
+  PinnedList,
   buildSidebarTree,
   documentDisplayTitle,
   folderDisplayName,
@@ -13,6 +14,8 @@ import SidebarMenu from "./SidebarMenu.jsx";
 import UserAvatar from "./UserAvatar.jsx";
 import {
   AlertCircle,
+  ChevronDown,
+  ChevronRight,
   FilePlus,
   FileText,
   FolderPlus,
@@ -23,6 +26,8 @@ import {
   Move,
   PanelLeft,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
@@ -38,6 +43,7 @@ import { useSearch } from "../hooks/useSearch.js";
 import "./sidebar.css";
 
 const EXPANDED_STORAGE_KEY = "margin-sidebar-expanded";
+const PINNED_COLLAPSED_STORAGE_KEY = "margin-sidebar-pinned-collapsed";
 const MOBILE_QUERY = "(max-width: 900px)";
 
 function formatMemberSince(timestamp) {
@@ -112,6 +118,15 @@ function loadExpandedFolders() {
   }
 }
 
+function loadPinnedCollapsed() {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(PINNED_COLLAPSED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 function focusSoon(element) {
   if (!element) return;
   const focus = () => {
@@ -137,6 +152,8 @@ export default function Sidebar({
   activeDocumentId,
   onOpenDocument,
   onGoHome,
+  onPinDocument,
+  onUnpinDocument,
   onCreateDocument,
   onImportFiles,
   onCreateFolder,
@@ -146,6 +163,8 @@ export default function Sidebar({
   onRenameFolder,
   onDeleteFolder,
   onMoveFolder,
+  onPinFolder,
+  onUnpinFolder,
   onRefreshTree,
   onSignOut,
   onUpdateUser,
@@ -156,6 +175,7 @@ export default function Sidebar({
   onClose,
 }) {
   const [expandedFolders, setExpandedFolders] = useState(loadExpandedFolders);
+  const [pinnedCollapsed, setPinnedCollapsed] = useState(loadPinnedCollapsed);
   const [dialog, setDialog] = useState(null);
   const [accountDialog, setAccountDialog] = useState(null);
   const [rowMenu, setRowMenu] = useState(null);
@@ -181,9 +201,25 @@ export default function Sidebar({
   const drawerReturnFocusRef = useRef(null);
 
   const treeData = useMemo(
-    () => buildSidebarTree(tree?.folders ?? [], tree?.documents ?? []),
-    [tree?.folders, tree?.documents],
+    () =>
+      buildSidebarTree(
+        tree?.folders ?? [],
+        tree?.documents ?? [],
+        tree?.pinnedIds,
+        tree?.pinnedFolderIds,
+      ),
+    [tree?.folders, tree?.documents, tree?.pinnedIds, tree?.pinnedFolderIds],
   );
+
+  const pinnedIds = useMemo(() => new Set((tree?.pinnedIds ?? []).map(String)), [tree?.pinnedIds]);
+  const pinnedFolderIds = useMemo(
+    () => new Set((tree?.pinnedFolderIds ?? []).map(String)),
+    [tree?.pinnedFolderIds],
+  );
+
+  // Folders first, then documents, each in the order it was pinned — the same
+  // order the tree itself uses for root folders and root documents.
+  const pinnedCount = treeData.pinnedFolders.length + treeData.pinnedDocuments.length;
 
   const username = user?.username ?? "Signed in";
   const initial = String(user?.username ?? "?").trim().charAt(0).toUpperCase() || "?";
@@ -228,6 +264,14 @@ export default function Sidebar({
       // Storage can be unavailable in private mode; expansion still works for this session.
     }
   }, [expandedFolders]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PINNED_COLLAPSED_STORAGE_KEY, String(pinnedCollapsed));
+    } catch {
+      // Storage can be unavailable in private mode; the toggle still works for this session.
+    }
+  }, [pinnedCollapsed]);
 
   // Reveal the active document by opening its folder and every ancestor.
   useEffect(() => {
@@ -766,6 +810,7 @@ export default function Sidebar({
       const canManage = item.canManage !== false;
       const owned =
         user?.id != null && String(item.createdBy) === String(user.id);
+      const pinned = pinnedIds.has(String(item.id));
       const items = [];
 
       if (canManage) {
@@ -810,6 +855,21 @@ export default function Sidebar({
         });
       }
 
+      // Pinning is this account's own bookmark, so it is offered to anyone who
+      // can open the document rather than only to its owner.
+      items.push({
+        key: pinned ? "document-unpin" : "document-pin",
+        label: pinned ? "Unpin" : "Pin",
+        icon: pinned ? PinOff : Pin,
+        onSelect: () => {
+          if (pinned) {
+            void onUnpinDocument(item.id).catch(() => {});
+          } else {
+            void onPinDocument(item.id).catch(() => {});
+          }
+        },
+      });
+
       if (canManage) {
         items.push(
           { key: "delete-separator", separator: true },
@@ -829,13 +889,14 @@ export default function Sidebar({
 
       return items;
     },
-    [openDialog, user?.id],
+    [openDialog, user?.id, pinnedIds, onPinDocument, onUnpinDocument],
   );
 
   const buildFolderMenuItems = useCallback(
     (item, trigger) => {
       const name = folderDisplayName(item);
       const canManage = item.canManage !== false;
+      const pinned = pinnedFolderIds.has(String(item.id));
       const items = [
         {
           key: "new-document",
@@ -905,6 +966,26 @@ export default function Sidebar({
                 trigger,
               ),
           },
+        );
+      }
+
+      // Pinning is this account's own bookmark, so it is offered to anyone who
+      // can open the folder rather than only to its owner.
+      items.push({
+        key: pinned ? "folder-unpin" : "folder-pin",
+        label: pinned ? "Unpin" : "Pin",
+        icon: pinned ? PinOff : Pin,
+        onSelect: () => {
+          if (pinned) {
+            void onUnpinFolder(item.id).catch(() => {});
+          } else {
+            void onPinFolder(item.id).catch(() => {});
+          }
+        },
+      });
+
+      if (canManage) {
+        items.push(
           { key: "delete-separator", separator: true },
           {
             key: "delete",
@@ -922,7 +1003,7 @@ export default function Sidebar({
 
       return items;
     },
-    [openDialog],
+    [openDialog, pinnedFolderIds, onPinFolder, onUnpinFolder],
   );
 
   const contextMenuItems = useMemo(() => {
@@ -1183,6 +1264,44 @@ export default function Sidebar({
         </form>
 
         <div className="sidebar-main">
+          {pinnedCount > 0 && !isSearching ? (
+            <div className="sidebar-pinned">
+              <div className="sidebar-section-head">
+                <h2 className="sidebar-section-title">
+                  <button
+                    type="button"
+                    className="sidebar-section-toggle"
+                    onClick={() => setPinnedCollapsed((current) => !current)}
+                    aria-expanded={!pinnedCollapsed}
+                    aria-controls="sidebar-pinned-list"
+                    title={pinnedCollapsed ? "Show pinned items" : "Hide pinned items"}
+                  >
+                    <span className="tree-chevron" aria-hidden="true">
+                      {pinnedCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                    </span>
+                    Pinned
+                  </button>
+                </h2>
+              </div>
+              {pinnedCollapsed ? null : (
+                <PinnedList
+                  treeData={treeData}
+                  pinnedFolders={treeData.pinnedFolders}
+                  pinnedDocuments={treeData.pinnedDocuments}
+                  expandedFolders={expandedFolders}
+                  activeDocumentId={activeDocumentId}
+                  currentUserId={user?.id}
+                  menuOpenKey={rowMenu?.key ?? null}
+                  draggingDocumentId={draggingDocumentId}
+                  draggingFolderId={draggingFolderId}
+                  onToggleFolder={toggleFolder}
+                  onOpenDocument={onOpenDocument}
+                  onOpenRowMenu={handleOpenRowMenu}
+                />
+              )}
+            </div>
+          ) : null}
+
           <div className="sidebar-section-head">
             <h2 id="sidebar-documents-heading" className="sidebar-section-title">
               {isSearching ? "Search results" : "Documents"}

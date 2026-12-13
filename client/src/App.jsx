@@ -253,6 +253,8 @@ export default function App() {
         onClose={() => setSidebarOpen(false)}
         onOpenDocument={openDocumentFromSidebar}
         onGoHome={goHome}
+        onPinDocument={workspace.pinDocument}
+        onUnpinDocument={workspace.unpinDocument}
         onOpenAdmin={openAdminSettings}
         onCreateDocument={handleCreateDocument}
         onImportFiles={handleImportFiles}
@@ -263,6 +265,8 @@ export default function App() {
         onRenameFolder={workspace.renameFolder}
         onDeleteFolder={workspace.deleteFolder}
         onMoveFolder={workspace.moveFolder}
+        onPinFolder={workspace.pinFolder}
+        onUnpinFolder={workspace.unpinFolder}
         onRefreshTree={workspace.refresh}
         onSignOut={handleSignOut}
         onUpdateUser={updateUser}
