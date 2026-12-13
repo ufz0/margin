@@ -497,6 +497,100 @@ test.describe("workspace tree", () => {
     await expect(page.locator(".sidebar-pinned")).toHaveCount(0);
   });
 
+  test("right-clicking a pinned document opens its full menu", async ({ page }) => {
+    const username = uniqueName("e2e_pinned_menu_");
+    const title = uniqueName("Pinned menu doc ");
+
+    await register(page, username);
+    await createDocument(page, title);
+
+    // Pin the document from the row menu in the tree.
+    const treeRow = page.locator(".sidebar-nav .tree-row").filter({ hasText: title }).first();
+    await treeRow.scrollIntoViewIfNeeded();
+    await treeRow.getByRole("button", { name: `More actions for ${title}` }).click();
+    const rowMenu = page.getByRole("menu");
+    await expect(rowMenu).toBeVisible();
+    await rowMenu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+
+    const pinned = page.locator(".sidebar-pinned");
+    await expect(pinned).toBeVisible();
+
+    // The right-click menu on the pinned row carries the document actions —
+    // not just the create buttons the blank-space menu shows.
+    const pinnedRow = pinned.locator(".tree-row").filter({ hasText: title }).first();
+    await pinnedRow.scrollIntoViewIfNeeded();
+    await pinnedRow.click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Document actions" });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Unpin", exact: true })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Rename" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: /^New / })).toHaveCount(0);
+
+    // Unpinning from the context menu works like it does from the row menu.
+    await menu.getByRole("menuitem", { name: "Unpin", exact: true }).click();
+    await expect(pinned).toHaveCount(0);
+  });
+
+  test("right-clicking a pinned folder opens its full menu and creates inside it", async ({
+    page,
+  }) => {
+    const username = uniqueName("e2e_pinned_folder_");
+    const folderName = uniqueName("Pinned menu folder ");
+    const title = uniqueName("Pinned folder doc ");
+
+    await register(page, username);
+    await createFolder(page, folderName);
+
+    // Pin the folder from the row menu in the tree.
+    const treeRow = page.locator(".sidebar-nav .tree-row").filter({ hasText: folderName }).first();
+    await treeRow.scrollIntoViewIfNeeded();
+    await treeRow
+      .getByRole("button", { name: `More actions for ${folderName}` })
+      .click();
+    const rowMenu = page.getByRole("menu");
+    await expect(rowMenu).toBeVisible();
+    await rowMenu.getByRole("menuitem", { name: "Pin", exact: true }).click();
+
+    const pinned = page.locator(".sidebar-pinned");
+    await expect(pinned).toBeVisible();
+    const pinnedFolder = pinned
+      .locator(".tree-row.tree-folder")
+      .filter({ hasText: folderName })
+      .first();
+    await pinnedFolder.scrollIntoViewIfNeeded();
+    await pinnedFolder.click({ button: "right" });
+
+    // The right-click menu carries the folder actions, including a create
+    // entry that targets this folder instead of the root.
+    const menu = page.getByRole("menu", { name: "Folder actions" });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Unpin", exact: true })).toBeVisible();
+
+    await menu.getByRole("menuitem", { name: "New document here" }).click();
+    const dialog = page.getByRole("dialog", { name: "New document" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("Title").fill(title);
+    await dialog.getByRole("button", { name: "Create document" }).click();
+    await dialog.waitFor({ state: "hidden", timeout: 10_000 });
+
+    // The new document lives inside the pinned folder, not at the root.
+    const placement = await page.evaluate(
+      async ({ folderName, title }) => {
+        const tree = await fetch("/api/tree").then((response) => response.json());
+        const folder = tree.folders.find((item) => item.name === folderName) ?? null;
+        const created = tree.documents.find((item) => item.title === title) ?? null;
+        return {
+          folderId: folder ? String(folder.id) : null,
+          documentFolderId:
+            created && created.folderId != null ? String(created.folderId) : null,
+        };
+      },
+      { folderName, title },
+    );
+    expect(placement.folderId).not.toBeNull();
+    expect(placement.documentFolderId).toBe(placement.folderId);
+  });
+
   test("imports Markdown files dropped on the sidebar", async ({ page }) => {
     test.setTimeout(90_000);
     const username = uniqueName("e2e_import_");
