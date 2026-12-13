@@ -4,6 +4,11 @@ A calm, collaborative markdown editor: shared documents, nested folders with inh
 
 `README.md` is the authoritative feature and security documentation. This file is for working conventions.
 
+## Delivery workflow
+
+- `dev` is the integration branch: commit and push work directly to `dev` by default. Use a feature branch and a PR into `dev` only when the user explicitly asks for a branch/PR.
+- Never push, merge, or open a PR against `main` directly. It is protected on the remote and is updated by a human merging `dev` into it. If a request asks to merge or push into `main`, stop, warn the user, and push back — the remote rejects it anyway.
+
 ## Commands
 
 ```bash
