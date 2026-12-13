@@ -211,6 +211,30 @@ test.describe("accounts", () => {
 });
 
 test.describe("workspace tree", () => {
+  test("opens on the welcome screen and resumes from Recently edited", async ({ page }) => {
+    const username = uniqueName("e2e_welcome_");
+    const title = uniqueName("Welcome resume ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+
+    // Reopening Margin without a document in the URL lands on the welcome
+    // screen instead of jumping back into the last document.
+    await page.goto("/");
+    await expect(page.locator(".empty-title")).toHaveText(`Welcome back, ${username}`, {
+      timeout: 15_000,
+    });
+    await expect(page.locator(".editor-host")).toHaveCount(0);
+
+    // The Recently edited list is the quick way back in. The workspace is
+    // shared across tests, so the row is located by this run's unique title.
+    const recentRow = page.locator(".recent-row").filter({ hasText: title });
+    await expect(recentRow).toHaveCount(1);
+    await recentRow.first().click();
+    await expect(page.locator(".doc-title")).toHaveValue(title);
+  });
+
   test("creates a blank document with empty content", async ({ page }) => {
     const username = uniqueName("e2e_blank_");
     await register(page, username);

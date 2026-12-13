@@ -46,7 +46,6 @@ export default function App() {
     return !window.matchMedia(MOBILE_BREAKPOINT).matches;
   });
   const [activeId, setActiveId] = useState(docIdFromHash);
-  const autoOpened = useRef(false);
   const publicId = publicDocumentId();
 
   // Accounts created by an administrator stay on a temporary password until
@@ -67,14 +66,12 @@ export default function App() {
     setTheme((current) => (current === "dark" ? "light" : "dark"));
   }, []);
 
-  const openDocument = useCallback((id, { replace = false } = {}) => {
+  const openDocument = useCallback((id) => {
     if (!id) return;
     setActiveId(id);
-    localStorage.setItem("margin-last-doc", id);
     const hash = `#/doc/${id}`;
     if (window.location.hash !== hash) {
-      if (replace) window.history.replaceState(null, "", hash);
-      else window.history.pushState(null, "", hash);
+      window.history.pushState(null, "", hash);
     }
     if (window.matchMedia(MOBILE_BREAKPOINT).matches) setSidebarOpen(false);
   }, []);
@@ -105,22 +102,6 @@ export default function App() {
     if (!activeDocument?.folderId) return null;
     return tree.folders.find((folder) => folder.id === activeDocument.folderId)?.name ?? null;
   }, [activeDocument, tree.folders]);
-
-  // On first load, reopen the last document, or the most recently edited one.
-  useEffect(() => {
-    if (!user) {
-      autoOpened.current = false;
-      return;
-    }
-    if (treeLoading || autoOpened.current) return;
-    autoOpened.current = true;
-    if (activeId && tree.documents.some((doc) => doc.id === activeId)) return;
-    const lastId = localStorage.getItem("margin-last-doc");
-    const target =
-      tree.documents.find((doc) => doc.id === lastId) ??
-      [...tree.documents].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    if (target) openDocument(target.id, { replace: true });
-  }, [user, treeLoading, tree.documents, activeId, openDocument]);
 
   // A document can disappear when someone else deletes it.
   useEffect(() => {
@@ -174,7 +155,6 @@ export default function App() {
       await workspace.deleteDocument(id);
       if (wasActive) {
         setActiveId(null);
-        localStorage.removeItem("margin-last-doc");
         window.history.replaceState(null, "", window.location.pathname + window.location.search);
       }
     },
@@ -183,10 +163,8 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     await logout();
-    autoOpened.current = false;
     setAdminOpen(false);
     setActiveId(null);
-    localStorage.removeItem("margin-last-doc");
     window.history.replaceState(null, "", window.location.pathname);
   }, [logout]);
 
