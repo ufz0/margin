@@ -471,11 +471,12 @@ function PinnedRow({
         }`}
         style={{ "--tree-indent": `${indent}px` }}
         // The row identity attributes let the sidebar resolve a right-click or
-        // a file drop on this row the same way it resolves a tree document row.
+        // a file drop on this row the same way it resolves a tree row.
         data-document-id={isFolder ? undefined : id}
         data-parent-folder-id={
           isFolder ? undefined : item.folderId == null ? "" : String(item.folderId)
         }
+        data-create-folder-id={isFolder ? id : undefined}
       >
         <button
           type="button"
