@@ -37,8 +37,8 @@ show exactly who is writing where.
 - **Markdown download** — save the current document as a `.md` file from the top bar.
 - **Markdown import** — drag `.md` files from your computer onto the sidebar to import them as
   documents; drop one on a folder to file it there.
-- **Images** — drop or paste an image to upload it with the document, or insert a remote image
-  URL. Uploaded images are cleaned up when their Markdown reference is removed.
+- **Images** — drop or paste an image to upload it with the document, or write a remote image as a
+  Markdown link by hand. Uploaded images are cleaned up when their Markdown reference is removed.
 - **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
   server-side and survive reconnects.
 - **Offline editing** — the editor keeps working when the connection drops. Edits are buffered in the
