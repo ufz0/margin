@@ -20,6 +20,50 @@
   display: none;
 }
 
+/* Sits over the sidebar's right border without taking flex space. */
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--sidebar-width) - 4px);
+  z-index: 30;
+  width: 8px;
+  outline: none;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-resizer::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: var(--accent);
+  content: "";
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.sidebar-resizer:hover::before,
+.sidebar-resizer:focus-visible::before,
+body.is-resizing-sidebar .sidebar-resizer::before {
+  opacity: 1;
+}
+
+.sidebar-resizer:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+body.is-resizing-sidebar,
+body.is-resizing-sidebar * {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
 /* ---------- Header ---------- */
 
 /* The header is inset left and top so the brand keeps its 16px logo offset
@@ -287,6 +331,10 @@
   place-items: center;
   padding: 0 2px;
   color: var(--text-muted);
+}
+
+.tree-lock.is-sole-access {
+  color: var(--danger);
 }
 
 .tree-owner-badge {
@@ -1152,12 +1200,20 @@
     opacity: 1;
     pointer-events: auto;
   }
+
+  .sidebar-resizer {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .sidebar,
   .sidebar-scrim,
   .sidebar-search {
+    transition: none;
+  }
+
+  .sidebar-resizer::before {
     transition: none;
   }
 
