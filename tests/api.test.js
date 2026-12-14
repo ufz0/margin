@@ -1927,6 +1927,102 @@ test("creating a restricted document can invite existing people immediately", as
   assert.deepEqual(access.body.access.userIds, [guest.id]);
 });
 
+test("tree marks restricted items that only the caller can access", async () => {
+  assert.ok(adminSession, "the bootstrap admin should have been created");
+  const { client: adminClient } = adminSession;
+  const { client: guestClient, user: guest } = await registerUser(
+    createClient(),
+    "sole-access-guest",
+  );
+
+  const document = (
+    await adminClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Sole document", visibility: "restricted" },
+    })
+  ).body.document;
+  const folder = (
+    await adminClient.request("/api/folders", {
+      method: "POST",
+      body: { name: "Sole folder", parentId: null, visibility: "restricted" },
+    })
+  ).body.folder;
+
+  const adminTree = await adminClient.request("/api/tree");
+  assert.equal(
+    adminTree.body.documents.find((item) => item.id === document.id).soleAccess,
+    true,
+  );
+  assert.equal(
+    adminTree.body.folders.find((item) => item.id === folder.id).soleAccess,
+    true,
+  );
+
+  // A restricted item owned by a non-admin is private to its owner as well,
+  // even though administrators could still open it.
+  const guestDocument = (
+    await guestClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Guest document", visibility: "restricted" },
+    })
+  ).body.document;
+  const guestTree = await guestClient.request("/api/tree");
+  assert.equal(
+    guestTree.body.documents.find((item) => item.id === guestDocument.id).soleAccess,
+    true,
+  );
+
+  // Inviting someone clears sole access for the owner and for the invitee,
+  // since both accounts can reach the item.
+  await adminClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [guest.id] },
+  });
+  await adminClient.request(`/api/folders/${folder.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [guest.id] },
+  });
+  const sharedAdminTree = await adminClient.request("/api/tree");
+  const sharedGuestTree = await guestClient.request("/api/tree");
+  for (const tree of [sharedAdminTree, sharedGuestTree]) {
+    assert.equal(
+      tree.body.documents.find((item) => item.id === document.id).soleAccess,
+      false,
+    );
+    assert.equal(tree.body.folders.find((item) => item.id === folder.id).soleAccess, false);
+  }
+
+  // Revoking the invitations restores sole access for the owner.
+  await adminClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [] },
+  });
+  await adminClient.request(`/api/folders/${folder.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "restricted", userIds: [] },
+  });
+  const restoredTree = await adminClient.request("/api/tree");
+  assert.equal(
+    restoredTree.body.documents.find((item) => item.id === document.id).soleAccess,
+    true,
+  );
+  assert.equal(
+    restoredTree.body.folders.find((item) => item.id === folder.id).soleAccess,
+    true,
+  );
+
+  // Making the document workspace-visible clears the flag.
+  await adminClient.request(`/api/documents/${document.id}/access`, {
+    method: "PATCH",
+    body: { visibility: "workspace", userIds: [] },
+  });
+  const workspaceTree = await adminClient.request("/api/tree");
+  assert.equal(
+    workspaceTree.body.documents.find((item) => item.id === document.id).soleAccess,
+    false,
+  );
+});
+
 test("only document owners can move files", async () => {
   const { client: ownerClient } = await registerUser(createClient(), "move-owner");
   const { client: guestClient } = await registerUser(createClient(), "move-guest");

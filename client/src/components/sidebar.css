@@ -333,6 +333,10 @@ body.is-resizing-sidebar * {
   color: var(--text-muted);
 }
 
+.tree-lock.is-sole-access {
+  color: var(--danger);
+}
+
 .tree-owner-badge {
   flex: none;
   color: var(--text-muted);
