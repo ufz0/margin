@@ -30,6 +30,13 @@ export const IS_PRODUCTION = NODE_ENV === "production";
 export const COOKIE_SECURE = process.env.COOKIE_SECURE === "true";
 export const TRUST_PROXY = process.env.TRUST_PROXY === "true";
 
+// How often the collaboration server re-checks the open sessions and document
+// access of every live socket. The API test suite shortens it so the sweep
+// runs within a test instead of after 30 seconds.
+const parsedSweepMs = Number.parseInt(process.env.SESSION_SWEEP_MS ?? "", 10);
+export const SESSION_SWEEP_MS =
+  Number.isInteger(parsedSweepMs) && parsedSweepMs > 0 ? parsedSweepMs : 30_000;
+
 export function ensureDataDirs() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.mkdirSync(DOCS_DIR, { recursive: true });

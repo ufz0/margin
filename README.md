@@ -37,8 +37,8 @@ show exactly who is writing where.
 - **Markdown download** — save the current document as a `.md` file from the top bar.
 - **Markdown import** — drag `.md` files from your computer onto the sidebar to import them as
   documents; drop one on a folder to file it there.
-- **Images** — drop or paste an image to upload it with the document, or insert a remote image
-  URL. Uploaded images are cleaned up when their Markdown reference is removed.
+- **Images** — drop or paste an image to upload it with the document, or write a remote image as a
+  Markdown link by hand. Uploaded images are cleaned up when their Markdown reference is removed.
 - **Realtime editing** — Yjs CRDTs merge concurrent edits without conflicts. Changes are persisted
   server-side and survive reconnects.
 - **Offline editing** — the editor keeps working when the connection drops. Edits are buffered in the
@@ -58,7 +58,9 @@ show exactly who is writing where.
 There is one editing surface. Markdown blocks render inline while you write. Inline formatting
 markers appear only on the line being edited; block markers (headings, lists, quotes, code fences)
 appear only when the caret is at the start of that line. Tables appear as real tables; click one to
-edit its Markdown source, then click outside to render it again. No Write/Split/Preview switch.
+edit its Markdown source, then click outside to render it again. Images are the exception: they stay
+pictures wherever the cursor is, and clicking one selects its Markdown so a single Backspace takes
+the whole reference with it. No Write/Split/Preview switch.
 
 ## Quick start
 
@@ -137,6 +139,7 @@ Copy `.env.example` to `.env` if you want to change the defaults. The server rea
 | `DATA_DIR`      | `.data` | SQLite database and Yjs document state              |
 | `COOKIE_SECURE` | `false` | Always set the `Secure` cookie flag (use over HTTPS)  |
 | `TRUST_PROXY`   | `false` | Trust `X-Forwarded-*` headers from a reverse proxy   |
+| `SESSION_SWEEP_MS` | `30000` | How often (ms) live collaboration sockets are re-checked against sessions and document access |
 
 Set `TRUST_PROXY=true` when running behind the included nginx proxy (Docker Compose does this
 automatically). Only enable it when the API itself is not directly reachable, so clients cannot
