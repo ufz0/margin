@@ -23,6 +23,7 @@ show exactly who is writing where.
 - **Shared workspace** — everyone sees the folders and documents they have access to.
 - **Folder permissions** — folders can be restricted to specific people. Documents inherit their
   folder’s permissions and can narrow them, but can never include people outside the folder.
+  Restricted items show a lock in the sidebar, turning red when you are the only one with access.
 - **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
   nesting with cycle protection. Right-click the sidebar to create items in place.
 - **Resizable sidebar** — drag the edge of the sidebar (or focus the divider and use the arrow

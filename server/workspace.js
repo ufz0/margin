@@ -461,6 +461,20 @@ async function cleanupDocumentStates(documentIds) {
 workspaceRouter.get("/tree", requireAuth, (req, res) => {
   const db = getDb();
   const context = createAccessContext(req.user);
+  const activeUsers = context.activeUsers();
+  // True when the caller is the only active member who can reach the item.
+  // Other accounts' administrator access is ignored: the lock marks something
+  // the owner has not shared with another person, not what an admin could open.
+  const hasSoleAccess = (ownerId, canAccess) => {
+    let onlyUserId = null;
+    for (const actor of activeUsers) {
+      if (actor.is_admin && actor.id !== ownerId) continue;
+      if (!canAccess(actor)) continue;
+      if (onlyUserId !== null) return false;
+      onlyUserId = actor.id;
+    }
+    return onlyUserId === req.user.id;
+  };
   const folders = db
     .prepare(
       `SELECT id, name, parent_id, created_by, visibility, created_at
@@ -472,6 +486,9 @@ workspaceRouter.get("/tree", requireAuth, (req, res) => {
     .map((row) => {
       const folder = toFolder(row);
       folder.canManage = canManageFolder(row, req.user);
+      folder.soleAccess = hasSoleAccess(row.created_by, (actor) =>
+        context.canAccessFolder(row.id, actor),
+      );
       return folder;
     });
   const documents = db
@@ -485,6 +502,9 @@ workspaceRouter.get("/tree", requireAuth, (req, res) => {
     .map((row) => {
       const document = toDocument(row);
       document.canManage = canManageDocument(row, req.user);
+      document.soleAccess = hasSoleAccess(row.created_by, (actor) =>
+        context.canAccessDocument(row, actor),
+      );
       return document;
     });
 

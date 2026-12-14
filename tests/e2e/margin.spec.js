@@ -1774,6 +1774,7 @@ test.describe("document tools", () => {
       await expect(ownerRow.locator(".tree-owner-badge")).toHaveText("You");
       await expect(ownerRow.locator(".tree-lock")).toBeVisible();
       await expect(ownerRow.locator(".tree-owner-badge + .tree-lock")).toHaveCount(1);
+      await expect(ownerRow.locator(".tree-lock")).not.toHaveClass(/is-sole-access/);
 
       // The guest is already signed in; the document appears without a reload.
       const row = guest.locator(".sidebar").getByText(title, { exact: true });
@@ -1797,6 +1798,93 @@ test.describe("document tools", () => {
       ).toBeChecked();
       await accessDialog.getByRole("button", { name: "Cancel" }).click();
       await expect(accessDialog).toBeHidden();
+    } finally {
+      await ownerContext.close();
+      await guestContext.close();
+    }
+  });
+
+  test("shows a red lock when the signed-in account is the only one with access", async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const ownerName = uniqueName("e2e_sole_owner_");
+    const guestName = uniqueName("e2e_sole_guest_");
+    const title = uniqueName("Sole note ");
+    const folderName = uniqueName("Sole folder ");
+
+    const ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const guestContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const owner = await ownerContext.newPage();
+    const guest = await guestContext.newPage();
+
+    try {
+      await register(owner, ownerName);
+      await register(guest, guestName);
+
+      await owner
+        .locator(".sidebar")
+        .getByRole("button", { name: "New document", exact: true })
+        .first()
+        .click();
+      const createDialog = owner.getByRole("dialog", { name: "New document" });
+      await createDialog.getByLabel("Title").fill(title);
+      await createDialog.getByRole("radio", { name: /Only people I choose/ }).check();
+      await expect(
+        createDialog.getByRole("checkbox", { name: `Invite ${guestName}` }),
+      ).toBeVisible({ timeout: 15_000 });
+      await createDialog.getByRole("button", { name: "Create document" }).click();
+      await expect(owner.locator(".doc-title")).toHaveValue(title);
+      await expect(owner.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+
+      const documentRow = owner
+        .locator(".sidebar .tree-row.tree-doc")
+        .filter({ hasText: title })
+        .first();
+      const documentLock = documentRow.locator(".tree-lock");
+      await expect(documentLock).toHaveClass(/is-sole-access/);
+      await expect(documentLock).toHaveAttribute("aria-label", /only you have access/i);
+      expect(await documentLock.evaluate((node) => getComputedStyle(node).color)).toBe(
+        "rgb(185, 64, 47)",
+      );
+
+      // Inviting someone turns the lock back to its muted color.
+      await owner.getByRole("button", { name: "Access", exact: true }).click();
+      const documentAccess = owner.getByRole("dialog", { name: "Document access" });
+      await expect(documentAccess).toBeVisible();
+      await documentAccess.getByRole("checkbox", { name: `Allow ${guestName}` }).check();
+      await documentAccess.getByRole("button", { name: "Save access" }).click();
+      await expect(documentAccess).toBeHidden();
+      await expect(documentLock).not.toHaveClass(/is-sole-access/);
+
+      // Folders use the same rule.
+      await createFolder(owner, folderName);
+      await openRowMenu(owner, folderName);
+      await owner.getByRole("menuitem", { name: "Access…" }).click();
+      const folderAccess = owner.getByRole("dialog", { name: "Folder access" });
+      await expect(folderAccess).toBeVisible();
+      await folderAccess.getByRole("radio", { name: /Only people with access/ }).check();
+      await folderAccess.getByRole("button", { name: "Save access" }).click();
+      await expect(folderAccess).toBeHidden();
+
+      const folderRow = owner
+        .locator(".sidebar .tree-row.tree-folder")
+        .filter({ hasText: folderName })
+        .first();
+      const folderLock = folderRow.locator(".tree-lock");
+      await expect(folderLock).toHaveClass(/is-sole-access/);
+      expect(await folderLock.evaluate((node) => getComputedStyle(node).color)).toBe(
+        "rgb(185, 64, 47)",
+      );
+
+      // Sharing the folder with someone clears the red lock.
+      await openRowMenu(owner, folderName);
+      await owner.getByRole("menuitem", { name: "Access…" }).click();
+      await expect(folderAccess).toBeVisible();
+      await folderAccess.getByRole("checkbox", { name: `Allow ${guestName}` }).check();
+      await folderAccess.getByRole("button", { name: "Save access" }).click();
+      await expect(folderAccess).toBeHidden();
+      await expect(folderLock).not.toHaveClass(/is-sole-access/);
     } finally {
       await ownerContext.close();
       await guestContext.close();

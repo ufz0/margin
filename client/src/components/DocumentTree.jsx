@@ -238,6 +238,10 @@ function FolderNode({
   const canDrag = folder.canManage !== false;
   const owned =
     currentUserId != null && String(folder.createdBy) === String(currentUserId);
+  const soleAccess = folder.soleAccess === true;
+  const restrictedLabel = soleAccess
+    ? "Restricted folder — only you have access"
+    : "Restricted folder";
   const childFolders = treeData.childrenByFolder.get(id) ?? [];
   const childDocuments = treeData.documentsByFolder.get(id) ?? [];
   const hasContents = childFolders.length > 0 || childDocuments.length > 0;
@@ -284,7 +288,11 @@ function FolderNode({
             </span>
           ) : null}
           {folder.visibility === "restricted" ? (
-            <span className="tree-lock" title="Restricted folder" aria-label="Restricted folder">
+            <span
+              className={`tree-lock${soleAccess ? " is-sole-access" : ""}`}
+              title={restrictedLabel}
+              aria-label={restrictedLabel}
+            >
               <Lock size={12} />
             </span>
           ) : null}
@@ -364,6 +372,10 @@ function DocumentRow({
   const active = activeDocumentId != null && String(activeDocumentId) === id;
   const owned =
     currentUserId != null && String(document.createdBy) === String(currentUserId);
+  const soleAccess = document.soleAccess === true;
+  const restrictedLabel = soleAccess
+    ? "Restricted document — only you have access"
+    : "Restricted document";
   const dragging = draggingDocumentId === id;
   const indent = Math.min(depth, 6) * 14;
   const menuKey = `document:${id}`;
@@ -408,9 +420,9 @@ function DocumentRow({
           ) : null}
           {document.visibility === "restricted" ? (
             <span
-              className="tree-lock"
-              title="Restricted document"
-              aria-label="Restricted document"
+              className={`tree-lock${soleAccess ? " is-sole-access" : ""}`}
+              title={restrictedLabel}
+              aria-label={restrictedLabel}
             >
               <Lock size={12} />
             </span>
@@ -457,7 +469,10 @@ function PinnedRow({
   const owned = currentUserId != null && String(item.createdBy) === String(currentUserId);
   const menuKey = `${isFolder ? "folder" : "document"}:${id}`;
   const restricted = item.visibility === "restricted";
-  const restrictedLabel = isFolder ? "Restricted folder" : "Restricted document";
+  const soleAccess = restricted && item.soleAccess === true;
+  const restrictedLabel = `${
+    isFolder ? "Restricted folder" : "Restricted document"
+  }${soleAccess ? " — only you have access" : ""}`;
   const ownedLabel = isFolder ? "You own this folder" : "You own this document";
   const indent = Math.min(depth, 6) * 14;
 
@@ -512,7 +527,11 @@ function PinnedRow({
             </span>
           ) : null}
           {restricted ? (
-            <span className="tree-lock" title={restrictedLabel} aria-label={restrictedLabel}>
+            <span
+              className={`tree-lock${soleAccess ? " is-sole-access" : ""}`}
+              title={restrictedLabel}
+              aria-label={restrictedLabel}
+            >
               <Lock size={12} />
             </span>
           ) : null}
