@@ -58,7 +58,9 @@ show exactly who is writing where.
 There is one editing surface. Markdown blocks render inline while you write. Inline formatting
 markers appear only on the line being edited; block markers (headings, lists, quotes, code fences)
 appear only when the caret is at the start of that line. Tables appear as real tables; click one to
-edit its Markdown source, then click outside to render it again. No Write/Split/Preview switch.
+edit its Markdown source, then click outside to render it again. Images are the exception: they stay
+pictures wherever the cursor is, and clicking one selects its Markdown so a single Backspace takes
+the whole reference with it. No Write/Split/Preview switch.
 
 ## Quick start
 
