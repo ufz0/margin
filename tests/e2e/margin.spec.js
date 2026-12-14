@@ -251,6 +251,48 @@ test.describe("workspace tree", () => {
     expect(new URL(page.url()).hash).toBe("");
   });
 
+  test("resizes the sidebar by dragging or keyboard and remembers the width", async ({ page }) => {
+    const username = uniqueName("e2e_resize_");
+    await register(page, username);
+
+    const sidebar = page.locator(".sidebar");
+    const resizer = page.getByRole("separator", { name: "Resize sidebar" });
+    await expect(resizer).toBeVisible();
+    await expect(resizer).toHaveAttribute("aria-valuenow", "280");
+    await expect.poll(async () => (await sidebar.boundingBox())?.width).toBe(280);
+
+    const box = await resizer.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + 80);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 80, box.y + 80);
+    await page.mouse.up();
+    await expect(resizer).toHaveAttribute("aria-valuenow", "360");
+    await expect.poll(async () => Math.round((await sidebar.boundingBox())?.width ?? 0)).toBe(360);
+
+    await resizer.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(resizer).toHaveAttribute("aria-valuenow", "344");
+    await page.keyboard.press("Home");
+    await expect(resizer).toHaveAttribute("aria-valuenow", "220");
+    await page.keyboard.press("ArrowLeft");
+    await expect(resizer).toHaveAttribute("aria-valuenow", "220");
+    await page.keyboard.press("End");
+    await expect(resizer).toHaveAttribute("aria-valuenow", "480");
+
+    // The chosen width survives a reload.
+    await resizer.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(resizer).toHaveAttribute("aria-valuenow", "464");
+    await page.reload();
+    const reloadedResizer = page.getByRole("separator", { name: "Resize sidebar" });
+    await expect(reloadedResizer).toHaveAttribute("aria-valuenow", "464");
+    await expect.poll(async () => Math.round((await sidebar.boundingBox())?.width ?? 0)).toBe(464);
+
+    await reloadedResizer.dblclick();
+    await expect(reloadedResizer).toHaveAttribute("aria-valuenow", "280");
+    await expect.poll(async () => Math.round((await sidebar.boundingBox())?.width ?? 0)).toBe(280);
+  });
+
   test("creates a blank document with empty content", async ({ page }) => {
     const username = uniqueName("e2e_blank_");
     await register(page, username);

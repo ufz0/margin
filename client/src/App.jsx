@@ -5,6 +5,10 @@ import AuthPage from "./pages/AuthPage.jsx";
 import AdminSettings from "./pages/AdminSettings.jsx";
 import PasswordSetupPage from "./pages/PasswordSetupPage.jsx";
 import Sidebar from "./components/Sidebar.jsx";
+import SidebarResizer, {
+  DEFAULT_SIDEBAR_WIDTH,
+  clampSidebarWidth,
+} from "./components/SidebarResizer.jsx";
 import EmptyState from "./components/EmptyState.jsx";
 import EditorPane from "./editor/EditorPane.jsx";
 import PublicDocumentPage, { publicDocumentId } from "./pages/PublicDocumentPage.jsx";
@@ -12,6 +16,17 @@ import { clearAllOfflineRecords } from "./editor/offlineStorage.js";
 import { LogoMark } from "./components/Icons.jsx";
 
 const MOBILE_BREAKPOINT = "(max-width: 900px)";
+const SIDEBAR_WIDTH_STORAGE_KEY = "margin-sidebar-width";
+
+function initialSidebarWidth() {
+  try {
+    const stored = Number.parseInt(window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY) ?? "", 10);
+    if (Number.isFinite(stored)) return clampSidebarWidth(stored);
+  } catch {
+    // Storage can be unavailable in private mode; the default width still works.
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
 
 function docIdFromHash() {
   const match = window.location.hash.match(/^#\/doc\/([0-9a-f-]+)/i);
@@ -45,6 +60,7 @@ export default function App() {
     // On phones the drawer should open only on request; on desktop it is part of the shell.
     return !window.matchMedia(MOBILE_BREAKPOINT).matches;
   });
+  const [sidebarWidth, setSidebarWidth] = useState(initialSidebarWidth);
   const [activeId, setActiveId] = useState(docIdFromHash);
   const publicId = publicDocumentId();
 
@@ -102,6 +118,14 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("margin-sidebar", sidebarOpen ? "open" : "closed");
   }, [sidebarOpen]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(sidebarWidth));
+    } catch {
+      // Storage can be unavailable in private mode; the width still applies this session.
+    }
+  }, [sidebarWidth]);
 
   const activeDocument = useMemo(
     () => tree.documents.find((doc) => doc.id === activeId) ?? null,
@@ -241,7 +265,10 @@ export default function App() {
   }
 
   return (
-    <div className={`app-shell${sidebarOpen ? "" : " sidebar-closed"}`}>
+    <div
+      className={`app-shell${sidebarOpen ? "" : " sidebar-closed"}`}
+      style={{ "--sidebar-width": `${sidebarWidth}px` }}
+    >
       <Sidebar
         open={sidebarOpen}
         user={user}
@@ -272,6 +299,14 @@ export default function App() {
         onUpdateUser={updateUser}
         onAccountDeleted={handleSignOut}
       />
+
+      {sidebarOpen ? (
+        <SidebarResizer
+          width={sidebarWidth}
+          onResize={setSidebarWidth}
+          onReset={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+        />
+      ) : null}
 
       <main className="app-main">
         {adminOpen && user.isAdmin ? (

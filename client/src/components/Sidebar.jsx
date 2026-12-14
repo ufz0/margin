@@ -1163,6 +1163,7 @@ export default function Sidebar({
 
       <aside
         ref={sidebarRef}
+        id="margin-sidebar"
         className="sidebar"
         data-open={open ? "true" : "false"}
         data-file-drop={fileDragActive ? "true" : "false"}
