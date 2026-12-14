@@ -25,6 +25,9 @@ show exactly who is writing where.
   folder’s permissions and can narrow them, but can never include people outside the folder.
 - **Folders and documents** — create, rename, move, and delete both from the sidebar; arbitrary
   nesting with cycle protection. Right-click the sidebar to create items in place.
+- **Resizable sidebar** — drag the edge of the sidebar (or focus the divider and use the arrow
+  keys) to change its width; the width is remembered across reloads. Double-click the divider to
+  reset it.
 - **Workspace search** — the search bar at the top of the sidebar matches titles and text in every
   document you can access, orders the results by relevance with the closest match first, matches a
   partial word while you are typing, shows where each match is, and opens the document when clicked.
