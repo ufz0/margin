@@ -474,6 +474,9 @@ before(async () => {
       DATA_DIR: dataDir,
       COOKIE_SECURE: "false",
       TRUST_PROXY: "true",
+      // Shorten the collaboration session sweep so tests can exercise it
+      // instead of waiting out the production 30-second interval.
+      SESSION_SWEEP_MS: "2000",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1568,6 +1571,43 @@ test("document access controls trees, reads, mutations, and live collaboration",
     ),
   );
   assert.equal((await guestClient.request(`/api/documents/${document.id}`)).status, 200);
+});
+
+test("session sweep keeps healthy collaboration sockets connected", async () => {
+  const { client: ownerClient } = await registerUser(createClient(), "sweep-owner");
+  const document = (
+    await ownerClient.request("/api/documents", {
+      method: "POST",
+      body: { title: "Sweep probe" },
+    })
+  ).body.document;
+
+  const first = await new CollabClient(document.id, ownerClient.jar.header()).connect();
+  const second = await new CollabClient(document.id, ownerClient.jar.header()).connect();
+  try {
+    // This suite runs the server with a 2-second sweep interval. The sweep
+    // used to read `token` off the Set of controlled client ids stored in
+    // room.conns instead of the session record in room.users, so every open
+    // socket looked session-less and was closed with 4401 "Session ended" on
+    // the first sweep — 30 seconds after connecting in production.
+    await delay(5000);
+
+    assert.equal(first.ws.readyState, WebSocket.OPEN, "first socket survived the sweep");
+    assert.equal(second.ws.readyState, WebSocket.OPEN, "second socket survived the sweep");
+
+    // A connection that survived also still carries traffic.
+    first.doc.getText("content").insert(0, "still here ");
+    await withTimeout(
+      (async () => {
+        while (!second.content.startsWith("still here ")) await delay(50);
+      })(),
+      5000,
+      "edits still sync between clients after the sweep",
+    );
+  } finally {
+    await first.close();
+    await second.close();
+  }
 });
 
 test("workspace search matches titles and text, respects access, and follows live edits", async () => {

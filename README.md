@@ -139,6 +139,7 @@ Copy `.env.example` to `.env` if you want to change the defaults. The server rea
 | `DATA_DIR`      | `.data` | SQLite database and Yjs document state              |
 | `COOKIE_SECURE` | `false` | Always set the `Secure` cookie flag (use over HTTPS)  |
 | `TRUST_PROXY`   | `false` | Trust `X-Forwarded-*` headers from a reverse proxy   |
+| `SESSION_SWEEP_MS` | `30000` | How often (ms) live collaboration sockets are re-checked against sessions and document access |
 
 Set `TRUST_PROXY=true` when running behind the included nginx proxy (Docker Compose does this
 automatically). Only enable it when the API itself is not directly reachable, so clients cannot
