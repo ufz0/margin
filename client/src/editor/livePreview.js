@@ -9,6 +9,8 @@ import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view
  * headings, emphasis, links, lists, quotes, code, tasks, images and tables read
  * like a rendered document. The line that currently holds the cursor reveals its
  * own markers so the source stays editable without a separate write/preview mode.
+ * Images are the exception: they always render as a picture, and clicking one
+ * selects its markdown so it can be deleted or overwritten as a whole.
  */
 
 const hide = Decoration.replace({});
@@ -247,11 +249,12 @@ class TableWidget extends WidgetType {
 }
 
 class ImageWidget extends WidgetType {
-  constructor(source, alt, from, interactive = true) {
+  constructor(source, alt, from, to, interactive = true) {
     super();
     this.source = source;
     this.alt = alt;
     this.from = from;
+    this.to = to;
     this.interactive = interactive;
   }
 
@@ -259,6 +262,8 @@ class ImageWidget extends WidgetType {
     return (
       other.source === this.source &&
       other.alt === this.alt &&
+      other.from === this.from &&
+      other.to === this.to &&
       other.interactive === this.interactive
     );
   }
@@ -271,16 +276,22 @@ class ImageWidget extends WidgetType {
     img.loading = "lazy";
     img.title = this.alt || "Image";
     if (this.interactive) {
+      // Selecting the image's markdown keeps the widget on screen — the source
+      // is never revealed — while leaving Backspace and typing to act on the
+      // whole node.
+      const select = () => {
+        view.dispatch({
+          selection: { anchor: this.from, head: this.to },
+          scrollIntoView: true,
+        });
+        view.focus();
+      };
       img.addEventListener("mousedown", (event) => {
         event.preventDefault();
-        view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
-        view.focus();
+        select();
       });
       img.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
-          view.dispatch({ selection: { anchor: this.from + 1 }, scrollIntoView: true });
-          view.focus();
-        }
+        if (event.key === "Enter") select();
       });
     }
     return img;
@@ -421,13 +432,14 @@ function buildDecorations(state, focused) {
       }
 
       if (name === "Image") {
-        if (isRevealed(node.from, node.to)) return true;
+        // Images never reveal their markdown: the widget stays on screen with
+        // the cursor on the line, and clicking it selects the node instead.
         const source = state.doc.sliceString(node.from, node.to);
         const match = /^!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/.exec(source);
         if (!match) return true;
         ranges.push(
           Decoration.replace({
-            widget: new ImageWidget(match[2], match[1], node.from, interactive),
+            widget: new ImageWidget(match[2], match[1], node.from, node.to, interactive),
           }).range(node.from, node.to),
         );
         return false;

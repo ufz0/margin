@@ -1526,6 +1526,100 @@ test.describe("images", () => {
       await rm(gifPath, { force: true });
     }
   });
+
+  test("keeps rendering an image while the cursor is on its line", async ({ page }) => {
+    test.setTimeout(60_000);
+    const username = uniqueName("e2e_image_cursor_");
+    const title = uniqueName("Image stays ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await expect(page.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+
+    const renderedImages = page.locator(".cm-md-image");
+    const content = editorContent(page);
+
+    // The bold markers are the canary: they only appear while the caret is on
+    // that line, which proves the caret reached the image on it too.
+    await insertEditorText(
+      page,
+      [
+        "",
+        "Canary **bold** before ![Remote photo](https://example.com/photo.jpg)",
+        "Below the picture.",
+      ].join("\n"),
+    );
+    await expect(renderedImages).toHaveCount(1);
+    await expect(content).toContainText("Below the picture.");
+
+    // Walk the caret up onto the image's line with the keyboard.
+    await page.keyboard.press("ArrowUp");
+    await expect(content).toContainText("**bold**");
+    await expect(renderedImages).toHaveCount(1);
+    await expect(content).not.toContainText("![Remote photo]");
+    await expect(content).not.toContainText("photo.jpg");
+
+    // The line stays writable around the picture: text typed at its end lands
+    // after the image, and the picture is still a picture.
+    await page.keyboard.press("End");
+    await page.keyboard.type(" tail");
+    await expect(content).toContainText("tail");
+    await expect(renderedImages).toHaveCount(1);
+  });
+
+  test("clicking an image selects its markdown and Backspace removes the whole node", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    const username = uniqueName("e2e_image_click_");
+    const title = uniqueName("Image click ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await expect(page.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+
+    const renderedImages = page.locator(".cm-md-image");
+    const content = editorContent(page);
+
+    await insertEditorText(page, "\n![Remote photo](https://example.com/photo.jpg)\n");
+    await expect(renderedImages).toHaveCount(1);
+
+    // Clicking selects the image's markdown instead of swapping in the source.
+    await renderedImages.first().click();
+    await expect(renderedImages).toHaveCount(1);
+    await expect(content).not.toContainText("![Remote photo]");
+    await expect(content).not.toContainText("photo.jpg");
+
+    // One Backspace takes the whole ![alt](url) with it.
+    await page.keyboard.press("Backspace");
+    await expect(renderedImages).toHaveCount(0);
+    await expect(content).not.toContainText("photo.jpg");
+    await expect(content).not.toContainText("!");
+  });
+
+  test("typing over a clicked image replaces its markdown", async ({ page }) => {
+    test.setTimeout(60_000);
+    const username = uniqueName("e2e_image_type_");
+    const title = uniqueName("Image typing ");
+
+    await register(page, username);
+    await createDocument(page, title);
+    await expect(page.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
+
+    const renderedImages = page.locator(".cm-md-image");
+    const content = editorContent(page);
+
+    await insertEditorText(page, "\n![Remote photo](https://example.com/photo.jpg)\n");
+    await expect(renderedImages).toHaveCount(1);
+
+    await renderedImages.first().click();
+    await expect(renderedImages).toHaveCount(1);
+
+    await page.keyboard.type("replaced");
+    await expect(renderedImages).toHaveCount(0);
+    await expect(content).toContainText("replaced");
+    await expect(content).not.toContainText("photo.jpg");
+  });
 });
 
 test.describe("document tools", () => {
