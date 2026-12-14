@@ -1449,12 +1449,7 @@ test.describe("images", () => {
     await createDocument(page, title);
     await expect(page.locator(".editor-skeleton")).toBeHidden({ timeout: 8000 });
 
-    await page.getByRole("button", { name: "Insert image" }).click();
-    const dialog = page.getByRole("dialog", { name: "Insert image from URL" });
-    await dialog.getByLabel("Image URL").fill("https://example.com/photo.jpg");
-    await dialog.getByLabel("Alt text").fill("Remote photo");
-    await dialog.getByRole("button", { name: "Insert image" }).click();
-    await expect(dialog).toBeHidden();
+    await insertEditorText(page, "![Remote photo](https://example.com/photo.jpg)");
 
     await page.evaluate(() => document.activeElement?.blur());
     await page.waitForTimeout(300);

@@ -18,18 +18,17 @@ import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import { tags } from "@lezer/highlight";
-import { Folder, Download, Image as ImageIcon, Link, Loader, Lock, PanelLeft, Users } from "../components/Icons.jsx";
+import { Folder, Download, Link, Loader, Lock, PanelLeft, Users } from "../components/Icons.jsx";
 import { downloadMarkdown } from "../lib/download.js";
 import { useCollaboration } from "./useCollaboration.js";
 import { liveMarkdown } from "./livePreview.js";
 import { clickableLinks } from "./clickableLinks.js";
 import { applyLink, selectionFormats, toggleInlineFormat } from "./formatting.js";
-import { imageUploads, insertImageMarkdown } from "./imageSupport.js";
+import { imageUploads } from "./imageSupport.js";
 import SelectionToolbar from "./SelectionToolbar.jsx";
 import AccessDialog from "../components/AccessDialog.jsx";
 import ShareDialog from "../components/ShareDialog.jsx";
 import UserAvatar from "../components/UserAvatar.jsx";
-import ImageDialog from "./ImageDialog.jsx";
 import "./editor.css";
 
 export const markdownHighlightStyle = HighlightStyle.define([
@@ -251,7 +250,6 @@ export default function EditorPane({
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [accessOpen, setAccessOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
-  const [imageDialogOpen, setImageDialogOpen] = useState(false);
   const [uploadingImages, setUploadingImages] = useState(0);
   const [imageError, setImageError] = useState("");
 
@@ -438,12 +436,6 @@ export default function EditorPane({
 
   const handleImageError = useCallback((message) => {
     setImageError(String(message || "Couldn't upload that image."));
-  }, []);
-
-  const handleInsertImageUrl = useCallback(({ url, alt }) => {
-    const view = viewRef.current;
-    if (!view) return;
-    insertImageMarkdown(view, { url, alt });
   }, []);
 
   useEffect(() => {
@@ -701,18 +693,6 @@ export default function EditorPane({
 
         <div className="editor-topbar-right">
           <div className="editor-doc-actions">
-            <button
-              type="button"
-              className="editor-action"
-              onClick={() => setImageDialogOpen(true)}
-              aria-label="Insert image"
-              title="Insert image from URL"
-            >
-              <ImageIcon size={15} aria-hidden="true" />
-              <span className="editor-action-label" aria-hidden="true">
-                Image
-              </span>
-            </button>
             {isOwner ? (
               <button
                 type="button"
@@ -878,13 +858,6 @@ export default function EditorPane({
 
       {shareOpen ? (
         <ShareDialog document={doc} onClose={() => setShareOpen(false)} />
-      ) : null}
-
-      {imageDialogOpen ? (
-        <ImageDialog
-          onClose={() => setImageDialogOpen(false)}
-          onInsert={handleInsertImageUrl}
-        />
       ) : null}
     </section>
   );
