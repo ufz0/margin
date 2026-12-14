@@ -6,6 +6,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import { createAccessContext } from "./access.js";
 import { authenticateUpgrade, getUserForSession } from "./auth.js";
+import { SESSION_SWEEP_MS } from "./config.js";
 import { getDb, indexDocumentSearch } from "./db.js";
 import { cleanupDocumentImages } from "./images.js";
 import {
@@ -21,7 +22,6 @@ const SAVE_DEBOUNCE_MS = 500;
 const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const MAX_DOCUMENT_TEXT_LENGTH = 2_000_000;
 const MAX_DOCUMENT_STATE_BYTES = 4 * 1024 * 1024;
-const SESSION_SWEEP_MS = 30_000;
 const FALLBACK_COLOR = "#8b877c";
 
 const rooms = new Map();
@@ -88,8 +88,20 @@ function sweepSessions(room) {
     return;
   }
 
-  for (const [ws, connection] of room.conns) {
-    const currentUser = getUserForSession(connection.token);
+  // The session record ({ user, token }) lives in room.users; room.conns only
+  // holds the client ids each socket controls.
+  for (const [ws, connection] of room.users) {
+    let currentUser;
+    try {
+      currentUser = getUserForSession(connection.token);
+    } catch (error) {
+      // A transient database error must not close healthy sockets or take the
+      // server down; the next sweep re-checks.
+      console.error(
+        `[collab] Session sweep lookup failed for ${room.id}: ${error.message}`,
+      );
+      continue;
+    }
     if (!currentUser) {
       try {
         ws.close(4401, "Session ended");
