@@ -1352,7 +1352,7 @@ test.describe("markdown editor", () => {
         "",
         "## Details",
         "",
-        "A paragraph with **bold**, *italic*, `code`, and a [link](https://commonmark.org).",
+        "A paragraph with **bold**, *italic*, `code`, a [link](https://commonmark.org), and a bare address https://example.com/bare.",
         "",
         "- First bullet",
         "- [x] Finished task",
@@ -1388,7 +1388,10 @@ test.describe("markdown editor", () => {
     const paragraph = page.locator(".cm-line").filter({ hasText: "A paragraph with bold" });
     await expect(paragraph).toContainText("A paragraph with bold");
     await expect(paragraph).not.toContainText("**");
-    await expect(paragraph).not.toContainText("https://");
+    // A bare address stays visible as plain text while the link's own
+    // destination stays hidden behind its label.
+    await expect(paragraph).toContainText("https://example.com/bare");
+    await expect(paragraph).not.toContainText("commonmark.org");
     await expect(paragraph.locator(".cm-md-inline-code")).toHaveText("code");
     await expect(paragraph.locator(".cm-md-link")).toHaveText("link");
 

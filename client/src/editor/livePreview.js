@@ -446,16 +446,19 @@ function buildDecorations(state, focused) {
       }
 
       if (name === "LinkMark" || name === "LinkTitle") {
-        conceal(node.from, node.to);
+        // Only inline links and autolinks hide their syntax — the label
+        // stands in for it. The colon of a reference definition
+        // (`[label]: url`) is ordinary text and stays visible.
+        const parentName = node.node.parent?.name;
+        if (parentName === "Link" || parentName === "Autolink") conceal(node.from, node.to);
         return false;
       }
 
       if (name === "URL") {
-        const parent = node.node.parent;
-        const parentSource = parent ? state.doc.sliceString(parent.from, node.from) : "";
-        const isAutolink = parentSource.endsWith("<");
-        const isImage = parent?.name === "Image";
-        if (!isAutolink && !isImage) conceal(node.from, node.to);
+        // Only the destination of `[label](url)` is hidden, because the label
+        // stands in for it. A bare URL (a GFM autolink literal) and reference
+        // definitions are ordinary text and stay visible.
+        if (node.node.parent?.name === "Link") conceal(node.from, node.to);
         return false;
       }
 
