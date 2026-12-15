@@ -310,7 +310,12 @@ export default function App() {
 
       <main className="app-main">
         {adminOpen && user.isAdmin ? (
-          <AdminSettings user={user} onClose={() => setAdminOpen(false)} />
+          <AdminSettings
+            user={user}
+            onClose={() => setAdminOpen(false)}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((open) => !open)}
+          />
         ) : treeLoading ? (
           <div className="main-loading">
             <div className="spinner" aria-label="Loading documents" />
