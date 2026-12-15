@@ -6,7 +6,8 @@ A calm, collaborative markdown editor: shared documents, nested folders with inh
 
 ## Delivery workflow
 
-- `dev` is the integration branch: commit and push work directly to `dev` by default. Use a feature branch and a PR into `dev` only when the user explicitly asks for a branch/PR.
+- `dev` is the integration branch. By default, a new feature always goes on a feature branch cut from `dev` and is delivered as a PR into `dev` when the work is done — this applies unless the user says otherwise.
+- When the user explicitly asks to push directly to `dev`, commit and push there instead of opening a PR.
 - Never push, merge, or open a PR against `main` directly. It is protected on the remote and is updated by a human merging `dev` into it. If a request asks to merge or push into `main`, stop, warn the user, and push back — the remote rejects it anyway.
 
 ## Commands
