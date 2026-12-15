@@ -9,6 +9,7 @@ import {
   editorContent,
   focusEditorEnd,
   insertEditorText,
+  modKey,
   openRowMenu,
   register,
   signIn,
@@ -980,6 +981,67 @@ test.describe("collaboration", () => {
       await alice.reload();
       await expect(alice.locator(".doc-title")).toHaveValue(renamed, { timeout: 15_000 });
       await waitForEditorText(alice, secondLine);
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
+  });
+
+  test("a caret shared with another editor is not dragged onto their new line", async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const aliceName = uniqueName("e2e_caret_alice_");
+    const bobName = uniqueName("e2e_caret_bob_");
+    const docTitle = uniqueName("Caret doc ");
+    const line = "alpha beta gamma";
+
+    const aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+
+    try {
+      await register(alice, aliceName);
+      await createDocument(alice, docTitle);
+      // Replace the seeded "# title" heading with one plain line.
+      await editorContent(alice).click();
+      await alice.keyboard.press(`${modKey()}+a`);
+      await alice.keyboard.press("Backspace");
+      await insertEditorText(alice, line);
+
+      await register(bob, bobName);
+      const bobRow = bob.locator(".sidebar").getByText(docTitle, { exact: true });
+      await expect(bobRow).toBeVisible({ timeout: 15_000 });
+      await bobRow.click();
+      await waitForEditorText(bob, line);
+
+      // Both carets to the same spot inside the line.
+      for (const page of [alice, bob]) {
+        await editorContent(page).click();
+        await page.keyboard.press("Home");
+        for (let step = 0; step < 7; step += 1) await page.keyboard.press("ArrowRight");
+      }
+
+      // Alice sees Bob's caret inside the line before the split.
+      await expect(alice.locator(".cm-ySelectionCaret")).toHaveCount(1, { timeout: 15_000 });
+
+      // Bob's editor loses focus, so his caret keeps its last broadcast.
+      await bob.locator(".doc-title").click();
+
+      // Alice presses Enter at the shared caret position.
+      await alice.bringToFront();
+      await alice.keyboard.press("Enter");
+
+      // The line splits on both screens...
+      await expect(editorContent(alice).locator(".cm-line")).toHaveCount(2, { timeout: 15_000 });
+      await expect(editorContent(bob).locator(".cm-line")).toHaveCount(2, { timeout: 15_000 });
+
+      // ...and Bob's caret stays on the first line. Regression: the awareness
+      // caret resolved past the inserted newline and was dragged onto the new
+      // line whenever an edit landed exactly at a shared caret position.
+      const firstLine = editorContent(alice).locator(".cm-line").first();
+      await expect(firstLine.locator(".cm-ySelectionCaret")).toHaveCount(1);
     } finally {
       await aliceContext.close();
       await bobContext.close();
