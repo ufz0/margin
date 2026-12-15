@@ -16,7 +16,7 @@ import {
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+import { yCollab, yUndoManagerKeymap, yRemoteSelectionsTheme } from "y-codemirror.next";
 import { tags } from "@lezer/highlight";
 import { Folder, Download, Link, Loader, Lock, PanelLeft, Users } from "../components/Icons.jsx";
 import { downloadMarkdown } from "../lib/download.js";
@@ -25,6 +25,7 @@ import { liveMarkdown } from "./livePreview.js";
 import { clickableLinks } from "./clickableLinks.js";
 import { applyLink, selectionFormats, toggleInlineFormat } from "./formatting.js";
 import { imageUploads } from "./imageSupport.js";
+import { remoteCursors } from "./remoteCursors.js";
 import SelectionToolbar from "./SelectionToolbar.jsx";
 import AccessDialog from "../components/AccessDialog.jsx";
 import ShareDialog from "../components/ShareDialog.jsx";
@@ -479,7 +480,11 @@ export default function EditorPane({
         EditorView.updateListener.of((update) => {
           if (update.selectionSet || update.docChanged) scheduleSelectionToolbar();
         }),
-        yCollab(ytext, provider.awareness),
+        // Remote carets come from remoteCursors instead of yCollab's bundled
+        // plugin; see remoteCursors.js for why the awareness association differs.
+        yCollab(ytext, null),
+        yRemoteSelectionsTheme,
+        remoteCursors(ytext, provider.awareness),
       ],
     });
 
