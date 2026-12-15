@@ -1,6 +1,7 @@
 import { syntaxTree } from "@codemirror/language";
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
+import { isLinkDestination } from "./formatting.js";
 
 /*
  * Inline markdown renderer for CodeMirror.
@@ -57,7 +58,9 @@ function plainInline(text) {
 }
 
 function linkDecoration(state, node) {
-  const urlNode = node.getChild("URL");
+  // A bare autolink URL node is its own destination; Link and Autolink
+  // nodes carry the destination as a URL child.
+  const urlNode = node.name === "URL" ? node : node.getChild("URL");
   let href = urlNode ? state.doc.sliceString(urlNode.from, urlNode.to).trim() : "";
   if (href.startsWith("<") && href.endsWith(">")) href = href.slice(1, -1).trim();
   return Decoration.mark({
@@ -455,10 +458,21 @@ function buildDecorations(state, focused) {
       }
 
       if (name === "URL") {
-        // Only the destination of `[label](url)` is hidden, because the label
-        // stands in for it. A bare URL (a GFM autolink literal) and reference
-        // definitions are ordinary text and stay visible.
-        if (node.node.parent?.name === "Link") conceal(node.from, node.to);
+        const parentName = node.node.parent?.name;
+        if (parentName === "Link") {
+          // The destination of `[label](url)` is hidden because the label
+          // stands in for it; a label that is itself a URL stays visible.
+          if (isLinkDestination(state, node.node.parent, node.node)) {
+            conceal(node.from, node.to);
+          }
+        } else if (
+          parentName !== "Autolink" &&
+          parentName !== "Image" &&
+          parentName !== "LinkReference"
+        ) {
+          // A bare URL (a GFM autolink literal) is a link in its own right.
+          ranges.push(linkDecoration(state, node).range(node.from, node.to));
+        }
         return false;
       }
 
