@@ -26,16 +26,16 @@ export default function EmptyState({
   return (
     <div className="empty-state">
       <header className="empty-topbar">
-        {!sidebarOpen && (
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onToggleSidebar}
-            aria-label="Open sidebar"
-          >
-            <PanelLeft />
-          </button>
-        )}
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onToggleSidebar}
+          aria-label={sidebarOpen ? "Close sidebar" : "Open sidebar"}
+          aria-expanded={sidebarOpen}
+          title={sidebarOpen ? "Close sidebar" : "Open sidebar"}
+        >
+          <PanelLeft />
+        </button>
       </header>
 
       <div className="empty-content">

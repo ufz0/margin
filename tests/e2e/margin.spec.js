@@ -293,6 +293,31 @@ test.describe("workspace tree", () => {
     await expect.poll(async () => Math.round((await sidebar.boundingBox())?.width ?? 0)).toBe(280);
   });
 
+  test("shows a single sidebar toggle that stays visible in the topbar", async ({ page }) => {
+    const username = uniqueName("e2e_toggle_");
+    const title = uniqueName("Toggle check ");
+    await register(page, username);
+
+    const toggles = page.getByRole("button", { name: /^(open|close) sidebar$/i });
+
+    // The welcome screen keeps the one topbar toggle even while the sidebar is open.
+    await expect(toggles).toHaveCount(1);
+    await expect(toggles.first()).toHaveAttribute("aria-label", "Close sidebar");
+
+    // The same button closes and reopens the sidebar in either state.
+    await toggles.first().click();
+    await expect(page.locator(".sidebar")).toBeHidden();
+    await expect(toggles.first()).toHaveAttribute("aria-label", "Open sidebar");
+    await toggles.first().click();
+    await expect(page.locator(".sidebar")).toBeVisible();
+
+    // The editor view keeps the single toggle as well.
+    await createDocument(page, title);
+    await expect(page.locator(".editor-pane")).toBeVisible();
+    await expect(toggles).toHaveCount(1);
+    await expect(toggles.first()).toHaveAttribute("aria-label", "Close sidebar");
+  });
+
   test("creates a blank document with empty content", async ({ page }) => {
     const username = uniqueName("e2e_blank_");
     await register(page, username);

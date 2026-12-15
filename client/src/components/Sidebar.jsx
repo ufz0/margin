@@ -24,7 +24,6 @@ import {
   LogoMark,
   Moon,
   Move,
-  PanelLeft,
   Pencil,
   Pin,
   PinOff,
@@ -1194,15 +1193,6 @@ export default function Sidebar({
           >
             <LogoMark size={30} />
             <span className="sidebar-wordmark">Margin</span>
-          </button>
-          <button
-            type="button"
-            className="icon-btn sidebar-close-desktop"
-            onClick={onClose}
-            aria-label="Close sidebar"
-            title="Close sidebar"
-          >
-            <PanelLeft size={18} />
           </button>
           <button
             type="button"
