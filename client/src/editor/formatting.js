@@ -157,19 +157,66 @@ function referenceHref(state, node) {
   return found;
 }
 
-/** Resolve the destination for a Link / Autolink syntax node. */
-export function linkHref(state, node) {
-  const direct = node.getChild("URL");
-  if (direct) return cleanDestination(state.sliceDoc(direct.from, direct.to));
-  if (node.name === "Link") return referenceHref(state, node);
+/**
+ * Whether a Link's direct URL child is the link destination — the URL that
+ * follows the `]` closing the label — rather than a label that is itself a
+ * URL (`[https://a.com](https://b.com)`).
+ */
+export function isLinkDestination(state, linkNode, urlNode) {
+  let labelClosed = false;
+  for (let child = linkNode.firstChild; child; child = child.nextSibling) {
+    if (child.from === urlNode.from && child.to === urlNode.to) return labelClosed;
+    if (child.name === "LinkMark" && state.sliceDoc(child.from, child.to) === "]") {
+      labelClosed = true;
+    }
+  }
+  return false;
+}
+
+/** The destination URL child of a Link; null for reference-style links. */
+function destinationUrl(state, linkNode) {
+  for (let child = linkNode.firstChild; child; child = child.nextSibling) {
+    if (child.name === "URL" && isLinkDestination(state, linkNode, child)) return child;
+  }
   return null;
 }
 
-/** Innermost Link or Autolink node at a document position. */
+/** A URL node that is a GFM autolink literal typed on its own, rather than
+ *  the destination of a link, an image, or a reference definition. */
+function isBareAutolink(node) {
+  const parentName = node.parent?.name;
+  return (
+    parentName !== "Link" &&
+    parentName !== "Autolink" &&
+    parentName !== "Image" &&
+    parentName !== "LinkReference"
+  );
+}
+
+/** Resolve the destination for a Link, Autolink, or bare autolink URL node. */
+export function linkHref(state, node) {
+  if (node.name === "URL") {
+    // A GFM autolink literal is its own destination; `www.` addresses open
+    // with the scheme GitHub prepends when it autolinks them.
+    const destination = state.sliceDoc(node.from, node.to).trim();
+    return /^www\./iu.test(destination) ? `http://${destination}` : destination;
+  }
+  if (node.name === "Link") {
+    const direct = destinationUrl(state, node);
+    if (direct) return cleanDestination(state.sliceDoc(direct.from, direct.to));
+    return referenceHref(state, node);
+  }
+  const direct = node.getChild("URL");
+  if (direct) return cleanDestination(state.sliceDoc(direct.from, direct.to));
+  return null;
+}
+
+/** Innermost Link, Autolink, or bare autolink URL node at a document position. */
 export function linkNodeAt(state, pos) {
   let node = syntaxTree(state).resolveInner(pos, 1);
   while (node) {
     if (node.name === "Link" || node.name === "Autolink") return node;
+    if (node.name === "URL" && isBareAutolink(node)) return node;
     node = node.parent;
   }
   return null;
@@ -177,12 +224,13 @@ export function linkNodeAt(state, pos) {
 
 /**
  * Whether a click at `pos` lands on a link's visible label. Clicking hidden
- * source such as the URL or brackets while editing a line should place the
- * caret instead of opening the browser.
+ * source such as the destination URL or brackets while editing a line should
+ * place the caret instead of opening the browser.
  */
 export function isLinkLabelPosition(state, node, pos) {
   if (node.name === "Autolink") return true;
-  const urlNode = node.getChild("URL");
+  const urlNode =
+    node.name === "Link" ? destinationUrl(state, node) : node.getChild("URL");
   if (urlNode && pos >= urlNode.from && pos < urlNode.to) return false;
   for (let child = node.firstChild; child; child = child.nextSibling) {
     if (child.name === "LinkMark" && pos >= child.from && pos < child.to) return false;

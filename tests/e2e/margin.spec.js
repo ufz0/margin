@@ -1352,7 +1352,7 @@ test.describe("markdown editor", () => {
         "",
         "## Details",
         "",
-        "A paragraph with **bold**, *italic*, `code`, and a [link](https://commonmark.org).",
+        "A paragraph with **bold**, *italic*, `code`, a [link](https://commonmark.org), and a bare address https://example.com/bare.",
         "",
         "- First bullet",
         "- [x] Finished task",
@@ -1388,9 +1388,17 @@ test.describe("markdown editor", () => {
     const paragraph = page.locator(".cm-line").filter({ hasText: "A paragraph with bold" });
     await expect(paragraph).toContainText("A paragraph with bold");
     await expect(paragraph).not.toContainText("**");
-    await expect(paragraph).not.toContainText("https://");
+    // A bare address autolinks like GFM does, while the link's own
+    // destination stays hidden behind its label.
+    await expect(paragraph).toContainText("https://example.com/bare");
+    await expect(paragraph).not.toContainText("commonmark.org");
     await expect(paragraph.locator(".cm-md-inline-code")).toHaveText("code");
-    await expect(paragraph.locator(".cm-md-link")).toHaveText("link");
+    await expect(
+      paragraph.locator(".cm-md-link").filter({ hasText: "link" }),
+    ).toHaveText("link");
+    await expect(
+      paragraph.locator(".cm-md-link").filter({ hasText: "example.com/bare" }),
+    ).toHaveText("https://example.com/bare");
 
     await expect(page.locator(".cm-md-bullet")).toHaveCount(1);
     const boxes = page.locator(".cm-md-task-box");
@@ -1486,6 +1494,10 @@ test.describe("selection formatting", () => {
         "",
         "Visit [the docs](https://example.com) for details.",
         "",
+        "A bare address https://bare.example.com opens too.",
+        "",
+        "A www address www.scheme.example.org gets its scheme.",
+        "",
         "A line above so the bubble has room.",
         "",
         "Plain text to style.",
@@ -1512,6 +1524,30 @@ test.describe("selection formatting", () => {
       .toEqual(["https://example.com/"]);
     await expect(page.locator(".editor-host .cm-editor")).not.toHaveClass(/cm-focused/);
     await expect(link).toHaveClass(/cm-md-link/);
+
+    // A bare URL is a GFM autolink: it opens on its own, and a `www.` address
+    // opens with the scheme GitHub prepends.
+    const bare = page
+      .locator(".cm-md-link")
+      .filter({ hasText: "https://bare.example.com" });
+    await expect(bare).toBeVisible();
+    await expect(bare).toHaveAttribute("title", /Open https:\/\/bare\.example\.com/);
+    await bare.click();
+
+    const www = page
+      .locator(".cm-md-link")
+      .filter({ hasText: "www.scheme.example.org" });
+    await expect(www).toBeVisible();
+    await expect(www).toHaveAttribute("title", /Open www\.scheme\.example\.org/);
+    await www.click();
+
+    await expect
+      .poll(() => page.evaluate(() => window.__openedLinks))
+      .toEqual([
+        "https://example.com/",
+        "https://bare.example.com/",
+        "http://www.scheme.example.org/",
+      ]);
 
     // Double-clicking a word selects it and shows the bubble.
     const line = page

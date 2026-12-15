@@ -58,10 +58,6 @@ export const markdownHighlightStyle = HighlightStyle.define([
     textUnderlineOffset: "2px",
   },
   {
-    tag: tags.url,
-    color: "var(--syntax-link)",
-  },
-  {
     tag: tags.monospace,
     color: "var(--syntax-code)",
   },
