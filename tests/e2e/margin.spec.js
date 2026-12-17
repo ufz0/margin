@@ -1048,6 +1048,64 @@ test.describe("collaboration", () => {
     }
   });
 
+  test("a cursor label next to your own caret fades out of the way", async ({ browser }) => {
+    test.setTimeout(120_000);
+    const aliceName = uniqueName("e2e_fade_alice_");
+    const bobName = uniqueName("e2e_fade_bob_");
+    const docTitle = uniqueName("Fade doc ");
+    // Bob's caret on the second line puts his label over the start of the
+    // first line, right where Alice's caret is.
+    const firstLine = "alpha beta gamma delta epsilon";
+    const secondLine = "the quick brown fox jumps over the lazy dog and keeps going";
+
+    const aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+
+    try {
+      await register(alice, aliceName);
+      await createDocument(alice, docTitle);
+      // Replace the seeded heading with two plain lines.
+      await editorContent(alice).click();
+      await alice.keyboard.press(`${modKey()}+a`);
+      await alice.keyboard.press("Backspace");
+      await insertEditorText(alice, `${firstLine}\n${secondLine}`);
+
+      await register(bob, bobName);
+      const bobRow = bob.locator(".sidebar").getByText(docTitle, { exact: true });
+      await expect(bobRow).toBeVisible({ timeout: 15_000 });
+      await bobRow.click();
+      await waitForEditorText(bob, firstLine);
+
+      const bobLabel = alice.locator(".cm-ySelectionInfo").filter({ hasText: bobName });
+
+      // Alice parks her caret eight characters into the first line...
+      await editorContent(alice).click();
+      await alice.keyboard.press(`${modKey()}+Home`);
+      for (let step = 0; step < 8; step += 1) await alice.keyboard.press("ArrowRight");
+
+      // ...and Bob seven characters into the second line, right below her.
+      await editorContent(bob).click();
+      await bob.keyboard.press(`${modKey()}+End`);
+      await bob.keyboard.press("Home");
+      for (let step = 0; step < 7; step += 1) await bob.keyboard.press("ArrowRight");
+      await expect(bobLabel).toBeVisible({ timeout: 15_000 });
+
+      // His label covers the line above his caret and sits next to Alice's,
+      // so it fades instead of blocking her text.
+      await expect(bobLabel).toHaveClass(/cm-ySelectionInfoFaded/);
+
+      // Alice moves to the end of her line, out of reach of the label, and
+      // it comes back.
+      await alice.keyboard.press("End");
+      await expect(bobLabel).not.toHaveClass(/cm-ySelectionInfoFaded/);
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
+  });
+
   test("shows profile pictures in the presence stack, not only initials", async ({ browser }) => {
     test.setTimeout(120_000);
     const aliceName = uniqueName("e2e_pic_a_");

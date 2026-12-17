@@ -768,12 +768,18 @@
   line-height: 1.25 !important;
   white-space: nowrap !important;
   opacity: 1 !important;
-  transition: none !important;
+  transition: opacity 150ms ease !important;
   z-index: 120 !important;
   max-width: 200px;
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
+}
+
+/* The label covers the line above its caret, so it fades when the local
+   caret is right next to it — see NEARBY_LABEL_X/Y in remoteCursors.js. */
+.editor-host .cm-ySelectionInfo.cm-ySelectionInfoFaded {
+  opacity: 0.35 !important;
 }
 
 .editor-host .cm-ySelectionCaret {
