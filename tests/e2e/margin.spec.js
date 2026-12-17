@@ -9,6 +9,7 @@ import {
   editorContent,
   focusEditorEnd,
   insertEditorText,
+  modKey,
   openRowMenu,
   register,
   signIn,
@@ -291,6 +292,31 @@ test.describe("workspace tree", () => {
     await reloadedResizer.dblclick();
     await expect(reloadedResizer).toHaveAttribute("aria-valuenow", "280");
     await expect.poll(async () => Math.round((await sidebar.boundingBox())?.width ?? 0)).toBe(280);
+  });
+
+  test("shows a single sidebar toggle that stays visible in the topbar", async ({ page }) => {
+    const username = uniqueName("e2e_toggle_");
+    const title = uniqueName("Toggle check ");
+    await register(page, username);
+
+    const toggles = page.getByRole("button", { name: /^(open|close) sidebar$/i });
+
+    // The welcome screen keeps the one topbar toggle even while the sidebar is open.
+    await expect(toggles).toHaveCount(1);
+    await expect(toggles.first()).toHaveAttribute("aria-label", "Close sidebar");
+
+    // The same button closes and reopens the sidebar in either state.
+    await toggles.first().click();
+    await expect(page.locator(".sidebar")).toBeHidden();
+    await expect(toggles.first()).toHaveAttribute("aria-label", "Open sidebar");
+    await toggles.first().click();
+    await expect(page.locator(".sidebar")).toBeVisible();
+
+    // The editor view keeps the single toggle as well.
+    await createDocument(page, title);
+    await expect(page.locator(".editor-pane")).toBeVisible();
+    await expect(toggles).toHaveCount(1);
+    await expect(toggles.first()).toHaveAttribute("aria-label", "Close sidebar");
   });
 
   test("creates a blank document with empty content", async ({ page }) => {
@@ -961,6 +987,125 @@ test.describe("collaboration", () => {
     }
   });
 
+  test("a caret shared with another editor is not dragged onto their new line", async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const aliceName = uniqueName("e2e_caret_alice_");
+    const bobName = uniqueName("e2e_caret_bob_");
+    const docTitle = uniqueName("Caret doc ");
+    const line = "alpha beta gamma";
+
+    const aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+
+    try {
+      await register(alice, aliceName);
+      await createDocument(alice, docTitle);
+      // Replace the seeded "# title" heading with one plain line.
+      await editorContent(alice).click();
+      await alice.keyboard.press(`${modKey()}+a`);
+      await alice.keyboard.press("Backspace");
+      await insertEditorText(alice, line);
+
+      await register(bob, bobName);
+      const bobRow = bob.locator(".sidebar").getByText(docTitle, { exact: true });
+      await expect(bobRow).toBeVisible({ timeout: 15_000 });
+      await bobRow.click();
+      await waitForEditorText(bob, line);
+
+      // Both carets to the same spot inside the line.
+      for (const page of [alice, bob]) {
+        await editorContent(page).click();
+        await page.keyboard.press("Home");
+        for (let step = 0; step < 7; step += 1) await page.keyboard.press("ArrowRight");
+      }
+
+      // Alice sees Bob's caret inside the line before the split.
+      await expect(alice.locator(".cm-ySelectionCaret")).toHaveCount(1, { timeout: 15_000 });
+
+      // Bob's editor loses focus, so his caret keeps its last broadcast.
+      await bob.locator(".doc-title").click();
+
+      // Alice presses Enter at the shared caret position.
+      await alice.bringToFront();
+      await alice.keyboard.press("Enter");
+
+      // The line splits on both screens...
+      await expect(editorContent(alice).locator(".cm-line")).toHaveCount(2, { timeout: 15_000 });
+      await expect(editorContent(bob).locator(".cm-line")).toHaveCount(2, { timeout: 15_000 });
+
+      // ...and Bob's caret stays on the first line. Regression: the awareness
+      // caret resolved past the inserted newline and was dragged onto the new
+      // line whenever an edit landed exactly at a shared caret position.
+      const firstLine = editorContent(alice).locator(".cm-line").first();
+      await expect(firstLine.locator(".cm-ySelectionCaret")).toHaveCount(1);
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
+  });
+
+  test("a cursor label next to your own caret fades out of the way", async ({ browser }) => {
+    test.setTimeout(120_000);
+    const aliceName = uniqueName("e2e_fade_alice_");
+    const bobName = uniqueName("e2e_fade_bob_");
+    const docTitle = uniqueName("Fade doc ");
+    // Bob's caret on the second line puts his label over the start of the
+    // first line, right where Alice's caret is.
+    const firstLine = "alpha beta gamma delta epsilon";
+    const secondLine = "the quick brown fox jumps over the lazy dog and keeps going";
+
+    const aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const alice = await aliceContext.newPage();
+    const bob = await bobContext.newPage();
+
+    try {
+      await register(alice, aliceName);
+      await createDocument(alice, docTitle);
+      // Replace the seeded heading with two plain lines.
+      await editorContent(alice).click();
+      await alice.keyboard.press(`${modKey()}+a`);
+      await alice.keyboard.press("Backspace");
+      await insertEditorText(alice, `${firstLine}\n${secondLine}`);
+
+      await register(bob, bobName);
+      const bobRow = bob.locator(".sidebar").getByText(docTitle, { exact: true });
+      await expect(bobRow).toBeVisible({ timeout: 15_000 });
+      await bobRow.click();
+      await waitForEditorText(bob, firstLine);
+
+      const bobLabel = alice.locator(".cm-ySelectionInfo").filter({ hasText: bobName });
+
+      // Alice parks her caret eight characters into the first line...
+      await editorContent(alice).click();
+      await alice.keyboard.press(`${modKey()}+Home`);
+      for (let step = 0; step < 8; step += 1) await alice.keyboard.press("ArrowRight");
+
+      // ...and Bob seven characters into the second line, right below her.
+      await editorContent(bob).click();
+      await bob.keyboard.press(`${modKey()}+End`);
+      await bob.keyboard.press("Home");
+      for (let step = 0; step < 7; step += 1) await bob.keyboard.press("ArrowRight");
+      await expect(bobLabel).toBeVisible({ timeout: 15_000 });
+
+      // His label covers the line above his caret and sits next to Alice's,
+      // so it fades instead of blocking her text.
+      await expect(bobLabel).toHaveClass(/cm-ySelectionInfoFaded/);
+
+      // Alice moves to the end of her line, out of reach of the label, and
+      // it comes back.
+      await alice.keyboard.press("End");
+      await expect(bobLabel).not.toHaveClass(/cm-ySelectionInfoFaded/);
+    } finally {
+      await aliceContext.close();
+      await bobContext.close();
+    }
+  });
+
   test("shows profile pictures in the presence stack, not only initials", async ({ browser }) => {
     test.setTimeout(120_000);
     const aliceName = uniqueName("e2e_pic_a_");
@@ -1265,7 +1410,7 @@ test.describe("markdown editor", () => {
         "",
         "## Details",
         "",
-        "A paragraph with **bold**, *italic*, `code`, and a [link](https://commonmark.org).",
+        "A paragraph with **bold**, *italic*, `code`, a [link](https://commonmark.org), and a bare address https://example.com/bare.",
         "",
         "- First bullet",
         "- [x] Finished task",
@@ -1301,9 +1446,17 @@ test.describe("markdown editor", () => {
     const paragraph = page.locator(".cm-line").filter({ hasText: "A paragraph with bold" });
     await expect(paragraph).toContainText("A paragraph with bold");
     await expect(paragraph).not.toContainText("**");
-    await expect(paragraph).not.toContainText("https://");
+    // A bare address autolinks like GFM does, while the link's own
+    // destination stays hidden behind its label.
+    await expect(paragraph).toContainText("https://example.com/bare");
+    await expect(paragraph).not.toContainText("commonmark.org");
     await expect(paragraph.locator(".cm-md-inline-code")).toHaveText("code");
-    await expect(paragraph.locator(".cm-md-link")).toHaveText("link");
+    await expect(
+      paragraph.locator(".cm-md-link").filter({ hasText: "link" }),
+    ).toHaveText("link");
+    await expect(
+      paragraph.locator(".cm-md-link").filter({ hasText: "example.com/bare" }),
+    ).toHaveText("https://example.com/bare");
 
     await expect(page.locator(".cm-md-bullet")).toHaveCount(1);
     const boxes = page.locator(".cm-md-task-box");
@@ -1399,6 +1552,10 @@ test.describe("selection formatting", () => {
         "",
         "Visit [the docs](https://example.com) for details.",
         "",
+        "A bare address https://bare.example.com opens too.",
+        "",
+        "A www address www.scheme.example.org gets its scheme.",
+        "",
         "A line above so the bubble has room.",
         "",
         "Plain text to style.",
@@ -1425,6 +1582,30 @@ test.describe("selection formatting", () => {
       .toEqual(["https://example.com/"]);
     await expect(page.locator(".editor-host .cm-editor")).not.toHaveClass(/cm-focused/);
     await expect(link).toHaveClass(/cm-md-link/);
+
+    // A bare URL is a GFM autolink: it opens on its own, and a `www.` address
+    // opens with the scheme GitHub prepends.
+    const bare = page
+      .locator(".cm-md-link")
+      .filter({ hasText: "https://bare.example.com" });
+    await expect(bare).toBeVisible();
+    await expect(bare).toHaveAttribute("title", /Open https:\/\/bare\.example\.com/);
+    await bare.click();
+
+    const www = page
+      .locator(".cm-md-link")
+      .filter({ hasText: "www.scheme.example.org" });
+    await expect(www).toBeVisible();
+    await expect(www).toHaveAttribute("title", /Open www\.scheme\.example\.org/);
+    await www.click();
+
+    await expect
+      .poll(() => page.evaluate(() => window.__openedLinks))
+      .toEqual([
+        "https://example.com/",
+        "https://bare.example.com/",
+        "http://www.scheme.example.org/",
+      ]);
 
     // Double-clicking a word selects it and shows the bubble.
     const line = page

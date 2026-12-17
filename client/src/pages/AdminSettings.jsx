@@ -8,6 +8,7 @@ import {
   CheckCircle,
   ChevronRight,
   Loader,
+  PanelLeft,
   Plus,
   Shield,
   Users,
@@ -53,7 +54,7 @@ function formatDate(timestamp) {
   });
 }
 
-export default function AdminSettings({ user, onClose }) {
+export default function AdminSettings({ user, onClose, sidebarOpen, onToggleSidebar }) {
   const [settings, setSettings] = useState(null);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -160,6 +161,16 @@ export default function AdminSettings({ user, onClose }) {
   return (
     <div className="admin-page">
       <header className="admin-topbar">
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onToggleSidebar}
+          aria-label={sidebarOpen ? "Close sidebar" : "Open sidebar"}
+          aria-expanded={sidebarOpen}
+          title={sidebarOpen ? "Close sidebar" : "Open sidebar"}
+        >
+          <PanelLeft size={18} />
+        </button>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Back to workspace">
           <ArrowLeft size={18} />
         </button>

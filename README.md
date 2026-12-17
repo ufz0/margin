@@ -52,7 +52,8 @@ show exactly who is writing where.
 - **Live workspace** — folder, document and permission changes appear in every open tab without a
   refresh. Deleted documents close automatically for everyone who has them open.
 - **Live presence** — teammate avatars, usernames, colored selections, and a named caret at every
-  remote cursor.
+  remote cursor. A name fades when your own caret is right beside it, so it stops covering the line
+  above.
 - **Rendered markdown** — headings, emphasis, links, lists, tasks, tables, images and code render in
   place. No preview pane; the rendered document is the editor.
 - **Light and dark** — warm paper theme in both, follows the system by default with a manual toggle.
